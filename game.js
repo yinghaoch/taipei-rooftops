@@ -11,7 +11,10 @@
     const isTouch = () => document.body.classList.contains('touch-device');
     if (window.matchMedia('(pointer: coarse)').matches) document.body.classList.add('touch-device');
     document.addEventListener('pointerdown', e => {
-      if (e.pointerType === 'touch') document.body.classList.add('touch-device');
+      if (e.pointerType === 'touch' && !isTouch()) {
+        document.body.classList.add('touch-device');
+        resizeCamera();
+      }
     }, true);
     const minimap = document.getElementById('minimap');
     const mapContext = minimap.getContext('2d');
@@ -27,6 +30,13 @@
     const scene = new T.Scene();
     scene.fog = new T.Fog(0xa6c9c8, 320, 900);
     const camera = new T.PerspectiveCamera(54, innerWidth / innerHeight, 0.1, 1500);
+    function resizeCamera() {
+      camera.fov = isTouch() && innerWidth > innerHeight ? 90 : 54;
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+    }
+    resizeCamera();
     scene.add(new T.HemisphereLight(0xeaf9f5, 0x607a67, 2.0));
     const sun = new T.DirectionalLight(0xffedc9, 2.0);
     sun.position.set(-80, 180, 90);
@@ -78,7 +88,7 @@
       if (feature.building && pts.length >= 4) {
         const heightTag = parseFloat(feature.height);
         const levels = parseFloat(feature.levels);
-        const height = Math.max(8, Math.min(115, Number.isFinite(heightTag) ? heightTag : Number.isFinite(levels) ? levels * 3.2 : 18));
+        const height = feature.name === '台北101' ? 18 : Math.max(8, Math.min(115, Number.isFinite(heightTag) ? heightTag : Number.isFinite(levels) ? levels * 3.2 : 18));
         const shape = new T.Shape();
         pts.forEach((p, i) => i ? shape.lineTo(p.x, -p.z) : shape.moveTo(p.x, -p.z));
         shape.closePath();
@@ -163,6 +173,43 @@
       }
     }
     rebuildMapRender();
+
+    const taipei101 = project([121.56447, 25.03396]);
+    function addTaipei101() {
+      const tower = new T.Group();
+      tower.position.set(taipei101.x, 0, taipei101.z);
+      const glass = new T.MeshLambertMaterial({ color: 0x638d8e });
+      const trim = new T.MeshLambertMaterial({ color: 0xadc3b1 });
+      const core = new T.Mesh(new T.BoxGeometry(28, 365, 28), glass);
+      core.position.y = 18 + 365 / 2;
+      tower.add(core);
+      const base = new T.Mesh(new T.CylinderGeometry(24, 21, 42, 4), glass);
+      base.rotation.y = Math.PI / 4; base.position.y = 39;
+      tower.add(base);
+      for (let i = 0; i < 8; i++) {
+        const tier = new T.Mesh(new T.CylinderGeometry(28, 21, 38, 4), glass);
+        tier.rotation.y = Math.PI / 4; tier.position.y = 79 + i * 38;
+        tower.add(tier);
+        const band = new T.Mesh(new T.BoxGeometry(40, 2, 40), trim);
+        band.position.y = 98 + i * 38;
+        tower.add(band);
+      }
+      const crown = new T.Mesh(new T.CylinderGeometry(7, 18, 22, 4), trim);
+      crown.rotation.y = Math.PI / 4; crown.position.y = 375;
+      tower.add(crown);
+      const spire = new T.Mesh(new T.CylinderGeometry(0.5, 3, 122, 8), trim);
+      spire.position.y = 447;
+      tower.add(spire);
+      scene.add(tower);
+      const r = 20;
+      const pts = [
+        { x: taipei101.x - r, z: taipei101.z - r }, { x: taipei101.x + r, z: taipei101.z - r },
+        { x: taipei101.x + r, z: taipei101.z + r }, { x: taipei101.x - r, z: taipei101.z + r },
+        { x: taipei101.x - r, z: taipei101.z - r }
+      ];
+      buildings.push({ pts, height: 386, name: '台北101主塔', bounds: { minX: taipei101.x - r, maxX: taipei101.x + r, minZ: taipei101.z - r, maxZ: taipei101.z + r }, mesh: core });
+    }
+    addTaipei101();
 
     function polygonContains(x, z, pts) {
       let inside = false;
@@ -261,7 +308,6 @@
       }
     }
     paths.sort((a, b) => Math.hypot(a.a.x, a.a.z) - Math.hypot(b.a.x, b.a.z));
-    const startPath = paths.find(p => clearAt((p.a.x + p.b.x) / 2, (p.a.z + p.b.z) / 2, 4)) || paths[0];
     const trafficPaths = [];
     for (const path of paths) {
       const dx = (path.b.x - path.a.x) / path.length, dz = (path.b.z - path.a.z) / path.length;
@@ -284,7 +330,7 @@
       }
     }
     if (!trafficPaths.length) throw new Error('無法建立安全的車輛路線。');
-    const spawn = { x: (startPath.a.x + startPath.b.x) / 2, z: (startPath.a.z + startPath.b.z) / 2 };
+    const spawn = project([121.5629648, 25.0362577]);
     const player = { x: spawn.x, y: 0, z: spawn.z, vy: 0, vx: 0, vz: 0, grounded: true, wall: null, vehicle: null };
     rebuildStreetLabels(player.x, player.z);
     const avatar = new T.Group();
@@ -429,22 +475,104 @@
       group.add(label);
       scene.add(group);
       const car = { group, driver, dogDriver, label, model, doors, wheels, path, progress: (index * 0.23) % 1, dir: index % 2 ? -1 : 1, speed: 5 + (index % 4), heading: 0, occupied: false, parked: false };
+      setInitialActorPosition(car, true);
       vehicles.push(car);
       return car;
     }
     for (let i = 0; i < Math.min(trafficPaths.length, 18); i++) makeCar(trafficPaths[i], i);
     const pedestrians = [];
     function makePedestrian(path, i) {
+      const dx = (path.b.x - path.a.x) / path.length, dz = (path.b.z - path.a.z) / path.length;
+      let progress = null;
+      for (let sample = 0; sample < 10; sample++) {
+        const candidate = (i * 0.37 + sample / 10) % 1;
+        const x = path.a.x + (path.b.x - path.a.x) * candidate - dz * path.offset;
+        const z = path.a.z + (path.b.z - path.a.z) * candidate + dx * path.offset;
+        if (clearAt(x, z, 0.4)) { progress = candidate; break; }
+      }
+      if (progress === null) return null;
       const group = new T.Group();
       box(group, 0.45, 0.75, 0.3, 0, 1.1, 0, [0x536e68, 0xc88871, 0xf0d4aa, 0x627f93][i % 4]);
       box(group, 0.4, 0.43, 0.4, 0, 1.7, 0, 0xc39277);
       box(group, 0.38, 0.72, 0.28, 0, 0.37, 0, 0x35433e);
       scene.add(group);
-      const person = { group, path, progress: (i * 0.37) % 1, dir: i % 2 ? 1 : -1, speed: 1 + (i % 3) * 0.25 };
+      const person = { group, path, progress, dir: i % 2 ? 1 : -1, speed: 1 + (i % 3) * 0.25 };
+      setInitialActorPosition(person, false);
       pedestrians.push(person);
       return person;
     }
+    function setInitialActorPosition(actor, isCar) {
+      const p = actor.path, dx = (p.b.x - p.a.x) / p.length, dz = (p.b.z - p.a.z) / p.length;
+      const offset = isCar ? 0 : p.offset;
+      actor.group.position.set(p.a.x + (p.b.x - p.a.x) * actor.progress - dz * offset, 0, p.a.z + (p.b.z - p.a.z) * actor.progress + dx * offset);
+      actor.heading = Math.atan2(-dx * actor.dir, -dz * actor.dir);
+      actor.group.rotation.y = actor.heading;
+    }
     for (let i = 0; i < Math.min(pedestrianPaths.length, 30); i++) makePedestrian(pedestrianPaths[i], i);
+    function distanceSquared(ax, az, bx, bz) {
+      return (ax - bx) ** 2 + (az - bz) ** 2;
+    }
+    function carCircleOverlap(car, carX, carZ, heading, x, z, radius) {
+      const dx = x - carX, dz = z - carZ;
+      const reach = (car.model.width + car.model.length) / 2 + radius;
+      if (Math.abs(dx) > reach || Math.abs(dz) > reach) return false;
+      const cos = Math.cos(heading), sin = Math.sin(heading);
+      const localX = cos * dx - sin * dz, localZ = sin * dx + cos * dz;
+      const outsideX = Math.max(0, Math.abs(localX) - car.model.width / 2);
+      const outsideZ = Math.max(0, Math.abs(localZ) - car.model.length / 2);
+      return outsideX * outsideX + outsideZ * outsideZ < radius * radius;
+    }
+    function carsOverlap(a, x, z, heading, b) {
+      const dx = b.group.position.x - x, dz = b.group.position.z - z;
+      if (Math.abs(dx) > 6 || Math.abs(dz) > 6) return false;
+      const ca = Math.cos(heading), sa = Math.sin(heading), cb = Math.cos(b.heading), sb = Math.sin(b.heading);
+      const aWidth = a.model.width / 2 + 0.05, aLength = a.model.length / 2 + 0.05;
+      const bWidth = b.model.width / 2 + 0.05, bLength = b.model.length / 2 + 0.05;
+      const axes = [[ca, -sa], [sa, ca], [cb, -sb], [sb, cb]];
+      return axes.every(([ax, az]) => {
+        const distance = Math.abs(dx * ax + dz * az);
+        const aRadius = aWidth * Math.abs(ca * ax - sa * az) + aLength * Math.abs(sa * ax + ca * az);
+        const bRadius = bWidth * Math.abs(cb * ax - sb * az) + bLength * Math.abs(sb * ax + cb * az);
+        return distance < aRadius + bRadius;
+      });
+    }
+    function approachingOverlap(nextOverlap, previousOverlap, oldDistance, newDistance) {
+      return nextOverlap && (!previousOverlap || newDistance < oldDistance - 0.000001);
+    }
+    function carPositionBlocked(car, x, z, heading, includePlayer) {
+      const oldX = car.group.position.x, oldZ = car.group.position.z;
+      for (const other of vehicles) {
+        if (other === car) continue;
+        const p = other.group.position;
+        const next = carsOverlap(car, x, z, heading, other);
+        if (next && approachingOverlap(next, carsOverlap(car, oldX, oldZ, car.heading, other), distanceSquared(oldX, oldZ, p.x, p.z), distanceSquared(x, z, p.x, p.z))) return true;
+      }
+      for (const person of pedestrians) {
+        const p = person.group.position;
+        const next = carCircleOverlap(car, x, z, heading, p.x, p.z, 0.4);
+        if (next && approachingOverlap(next, carCircleOverlap(car, oldX, oldZ, car.heading, p.x, p.z, 0.4), distanceSquared(oldX, oldZ, p.x, p.z), distanceSquared(x, z, p.x, p.z))) return true;
+      }
+      if (includePlayer && active && !transition && !player.vehicle && player.y < 0.35 + car.model.body + car.model.cabin) {
+        const next = carCircleOverlap(car, x, z, heading, player.x, player.z, 0.48);
+        if (next && approachingOverlap(next, carCircleOverlap(car, oldX, oldZ, car.heading, player.x, player.z, 0.48), distanceSquared(oldX, oldZ, player.x, player.z), distanceSquared(x, z, player.x, player.z))) return true;
+      }
+      return false;
+    }
+    function walkingPositionBlocked(x, z, oldX, oldZ, feet, excludedPerson = null) {
+      for (const car of vehicles) {
+        if (feet >= 0.35 + car.model.body + car.model.cabin) continue;
+        const p = car.group.position;
+        const next = carCircleOverlap(car, p.x, p.z, car.heading, x, z, 0.48);
+        if (next && approachingOverlap(next, carCircleOverlap(car, p.x, p.z, car.heading, oldX, oldZ, 0.48), distanceSquared(oldX, oldZ, p.x, p.z), distanceSquared(x, z, p.x, p.z))) return true;
+      }
+      if (feet < 1.9) for (const person of pedestrians) {
+        if (person === excludedPerson) continue;
+        const p = person.group.position;
+        const oldDistance = distanceSquared(oldX, oldZ, p.x, p.z), newDistance = distanceSquared(x, z, p.x, p.z);
+        if (approachingOverlap(newDistance < 0.88 ** 2, oldDistance < 0.88 ** 2, oldDistance, newDistance)) return true;
+      }
+      return false;
+    }
     const tileWidth = 0.005 * 100900, tileHeight = 0.0045 * 111320;
     const tiles = new Map([['0,0', { key: '0,0', ix: 0, iz: 0, features: new Set(), cars: [], people: [] }]]);
     const tileQueue = [];
@@ -641,6 +769,7 @@
           const area = tileAt(x, z);
           if (area.ix !== tile.ix || area.iz !== tile.iz || !clearAt(x, z, 1)) continue;
           const person = makePedestrian(path, pedestrians.length);
+          if (!person) continue;
           tile.people.push(person); personCount++;
           updateActor(person, 0, false);
         }
@@ -716,7 +845,7 @@
     const joystickThumb = document.getElementById('joystick-thumb');
     const runButton = document.getElementById('touch-run');
     const touch = { x: 0, y: 0, running: false, joystickId: null, lookId: null, runId: null, lookX: 0, lookY: 0 };
-    let active = false, mapOpen = false, transition = null, yaw = Math.atan2(startPath.a.x - startPath.b.x, startPath.a.z - startPath.b.z), pitch = 0, jumpQueued = false, dragging = false, last = performance.now(), elapsed = 0;
+    let active = false, mapOpen = false, transition = null, yaw = Math.atan2(spawn.x - taipei101.x, spawn.z - taipei101.z), pitch = 0.25, jumpQueued = false, dragging = false, last = performance.now(), elapsed = 0;
     avatar.rotation.y = yaw;
     let messageUntil = 0;
     function clearControls() {
@@ -750,6 +879,11 @@
       const distance = car.model.width / 2 + 1.6;
       return { x: car.group.position.x + Math.cos(car.heading) * distance * side, z: car.group.position.z - Math.sin(car.heading) * distance * side };
     }
+    function clearExit(x, z, car) {
+      if (!loadedAt(x, z) || !clearAt(x, z, 0.6)) return false;
+      if (vehicles.some(other => other !== car && carCircleOverlap(other, other.group.position.x, other.group.position.z, other.heading, x, z, 0.6))) return false;
+      return pedestrians.every(person => distanceSquared(x, z, person.group.position.x, person.group.position.z) >= 1);
+    }
     function clearWalkingPath(a, b) {
       const steps = Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 0.5);
       for (let i = 0; i <= steps; i++) {
@@ -763,7 +897,7 @@
       if (transition) return;
       if (player.vehicle) {
         const car = player.vehicle;
-        const side = [-1, 1].find(s => { const p = doorLocation(car, s); return loadedAt(p.x, p.z) && clearAt(p.x, p.z, 0.6); });
+        const side = [-1, 1].find(s => { const p = doorLocation(car, s); return clearExit(p.x, p.z, car); });
         if (!side) { message('車輛兩側空間不足，請移動車輛後再下車'); return; }
         car.driveSpeed = 0;
         transition = { kind: 'exit', car, side, t: 0, end: doorLocation(car, side) };
@@ -852,13 +986,21 @@
         message('無法鎖定滑鼠，請按住滑鼠左鍵拖曳來旋轉視角', 6);
       }
     }
-    document.getElementById('start').addEventListener('click', () => {
+    function startGame() {
+      if (active) return;
       active = true;
       overlay.classList.add('hidden');
       document.body.classList.add('playing');
-      if (!isTouch()) lockPointer();
+      if (isTouch()) {
+        if (innerWidth > innerHeight) pitch = 0.53;
+      } else lockPointer();
       message('靠近牆面跳躍，可連續牆跳登上屋頂', 7);
+    }
+    const startButton = document.getElementById('start');
+    startButton.addEventListener('pointerdown', e => {
+      if (e.pointerType === 'touch') { e.preventDefault(); startGame(); }
     });
+    startButton.addEventListener('click', startGame);
     document.getElementById('close-map').addEventListener('click', () => setMapOpen(false));
     renderer.domElement.addEventListener('mousedown', () => { if (!mapOpen) dragging = true; });
     document.addEventListener('mouseup', () => { dragging = false; });
@@ -961,7 +1103,7 @@
     document.addEventListener('keyup', e => keys.delete(e.code));
     window.addEventListener('blur', clearControls);
     document.addEventListener('visibilitychange', () => { if (document.hidden) clearControls(); });
-    window.addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+    window.addEventListener('resize', resizeCamera);
     function updateActor(actor, dt, isCar) {
       if (actor.occupied || actor.parked) return;
       const p = actor.path;
@@ -972,13 +1114,24 @@
       const offset = isCar ? 0 : p.offset;
       const x = p.a.x + (p.b.x - p.a.x) * next - dz * offset;
       const z = p.a.z + (p.b.z - p.a.z) * next + dx * offset;
-      if (isCar && !clearAt(x, z, 2.45)) {
+      const heading = Math.atan2(-dx * actor.dir, -dz * actor.dir);
+      let blocked = !clearAt(x, z, isCar ? 2.45 : 0.4);
+      if (isCar && !blocked) blocked = carPositionBlocked(actor, x, z, heading, true);
+      if (!isCar && !blocked) {
+        const old = actor.group.position;
+        blocked = walkingPositionBlocked(x, z, old.x, old.z, 0, actor);
+        if (!blocked && active && !transition && !player.vehicle && player.y < 1.9) {
+          const previous = distanceSquared(old.x, old.z, player.x, player.z), next = distanceSquared(x, z, player.x, player.z);
+          blocked = approachingOverlap(next < 0.88 ** 2, previous < 0.88 ** 2, previous, next);
+        }
+      }
+      if (blocked) {
         actor.dir *= -1;
         return;
       }
       actor.progress = next;
       actor.group.position.set(x, 0, z);
-      actor.heading = Math.atan2(-dx * actor.dir, -dz * actor.dir);
+      actor.heading = heading;
       actor.group.rotation.y = actor.heading;
       if (isCar) for (const wheel of actor.wheels) wheel.rotation.x -= actor.speed * dt / 0.36;
     }
@@ -990,12 +1143,14 @@
         car.driveSpeed *= Math.exp(-1.0 * dt);
         car.driveSpeed = Math.max(-8, Math.min(19, car.driveSpeed));
         const steer = Math.max(-1, Math.min(1, (keys.has('KeyA') ? 1 : 0) - (keys.has('KeyD') ? 1 : 0) - touch.x));
-        car.heading += steer * Math.min(1, Math.abs(car.driveSpeed) / 4) * Math.sign(car.driveSpeed) * 1.7 * dt;
+        const heading = car.heading + steer * Math.min(1, Math.abs(car.driveSpeed) / 4) * Math.sign(car.driveSpeed) * 1.7 * dt;
         const oldX = car.group.position.x, oldZ = car.group.position.z;
-        car.group.position.x -= Math.sin(car.heading) * car.driveSpeed * dt;
-        car.group.position.z -= Math.cos(car.heading) * car.driveSpeed * dt;
-        if (!checkLoadedPosition(car.group.position.x, car.group.position.z) || !clearAt(car.group.position.x, car.group.position.z, 2.45)) {
-          car.group.position.x = oldX; car.group.position.z = oldZ; car.driveSpeed = 0;
+        const x = oldX - Math.sin(heading) * car.driveSpeed * dt;
+        const z = oldZ - Math.cos(heading) * car.driveSpeed * dt;
+        if (!checkLoadedPosition(x, z) || !clearAt(x, z, 2.45) || carPositionBlocked(car, x, z, heading, false)) {
+          car.driveSpeed = 0;
+        } else {
+          car.group.position.x = x; car.group.position.z = z; car.heading = heading;
         }
         car.group.rotation.y = car.heading;
         for (const wheel of car.wheels) wheel.rotation.x -= car.driveSpeed * dt / 0.36;
@@ -1027,6 +1182,9 @@
       player.x += player.vx * dt; player.z += player.vz * dt;
       if (!checkLoadedPosition(player.x, player.z)) { player.x = oldX; player.z = oldZ; player.vx = 0; player.vz = 0; }
       player.wall = resolveBuildings(player, 0.48, player.y);
+      if (walkingPositionBlocked(player.x, player.z, oldX, oldZ, player.y)) {
+        player.x = oldX; player.z = oldZ; player.vx = 0; player.vz = 0;
+      }
       player.vy -= 23 * dt;
       if (player.wall && player.vy < -3 && !player.grounded) player.vy = -3;
       player.y += player.vy * dt;
@@ -1035,6 +1193,11 @@
         let floor = 0;
         for (const building of buildings) {
           if (oldY >= building.height && player.y <= building.height && polygonContains(player.x, player.z, building.pts)) floor = Math.max(floor, building.height);
+        }
+        for (const car of vehicles) {
+          const roof = 0.35 + car.model.body + car.model.cabin;
+          const p = car.group.position;
+          if (oldY >= roof && player.y <= roof && carCircleOverlap(car, p.x, p.z, car.heading, player.x, player.z, 0.001)) floor = Math.max(floor, roof);
         }
         if (player.y <= floor) { player.y = floor; player.vy = 0; player.grounded = true; }
       }
@@ -1060,6 +1223,12 @@
       for (const b of buildings) {
         if (!nearBuilding(player.x, player.z, b, center / scale)) continue;
         c.beginPath(); b.pts.forEach((p, i) => i ? c.lineTo(px(p.x), pz(p.z)) : c.moveTo(px(p.x), pz(p.z))); c.closePath(); c.fill();
+      }
+      const landmarkX = px(taipei101.x), landmarkZ = pz(taipei101.z);
+      if (landmarkX >= 0 && landmarkX <= 190 && landmarkZ >= 0 && landmarkZ <= 190) {
+        c.fillStyle = '#ffcb85'; c.beginPath(); c.arc(landmarkX, landmarkZ, 3, 0, Math.PI * 2); c.fill();
+        c.font = 'bold 9px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'bottom';
+        c.fillText('101', landmarkX, landmarkZ - 4);
       }
       c.fillStyle = '#e9ff79'; c.beginPath(); c.arc(center, center, 4, 0, Math.PI * 2); c.fill();
     }
@@ -1106,6 +1275,13 @@
         c.lineWidth = 4; c.strokeStyle = '#294c46'; c.strokeText(street.name, 0, 0);
         c.fillStyle = '#f2f4dc'; c.fillText(street.name, 0, 0); c.restore();
         placed.push({ x, z });
+      }
+      const landmarkX = px(taipei101.x), landmarkZ = pz(taipei101.z);
+      if (landmarkX >= 0 && landmarkX <= size && landmarkZ >= 0 && landmarkZ <= size) {
+        c.fillStyle = '#ffcb85'; c.beginPath(); c.arc(landmarkX, landmarkZ, 7, 0, Math.PI * 2); c.fill();
+        c.font = 'bold 18px "Microsoft JhengHei", sans-serif'; c.textAlign = 'center'; c.textBaseline = 'bottom';
+        c.lineWidth = 4; c.strokeStyle = '#294c46'; c.strokeText('台北101', landmarkX, landmarkZ - 10);
+        c.fillText('台北101', landmarkX, landmarkZ - 10);
       }
       c.fillStyle = '#efb177';
       for (const car of vehicles) {

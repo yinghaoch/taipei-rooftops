@@ -16,3 +16,4 @@
 .touch-device .credit{left:8px;right:8px;bottom:4px;font-size:8px;text-align:center}
 .touch-device .side-label{display:none}
 @media(max-height:500px){.touch-device .topbar{top:8px;left:12px;right:12px}.touch-device .hud{top:54px;right:12px;transform:scale(.5)}.touch-device .joystick{width:104px;height:104px;bottom:26px}.touch-device .joystick span{width:42px;height:42px}.touch-device .touch-actions{bottom:26px}.touch-device .hint{bottom:140px}.touch-device .start-card h1{font-size:38px;margin:10px 0}.touch-device .start-card p{font-size:12px;line-height:1.5}.touch-device .start-card button{margin-top:5px;padding:10px 14px}.touch-device .start-foot{margin-top:8px}.touch-device .overlay-bottom{bottom:8px}}
+@media(orientation:landscape) and (max-height:500px){.touch-device .hint{top:58px;bottom:auto;left:max(12px,env(safe-area-inset-left));transform:none;max-width:min(220px,calc(50vw - 24px));text-align:left}}
