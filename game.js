@@ -187,6 +187,29 @@
     const pathMaterial = new T.MeshLambertMaterial({ color: 0xc9cbc5 });
     const lineMaterial = new T.MeshBasicMaterial({ color: 0xffffff, map: dashTexture, alphaTest: 0.5 });
     const crossingMaterial = new T.MeshBasicMaterial({ color: 0xffffff, map: crossingTexture, alphaTest: 0.5 });
+    const streetMaterials = {
+      pole: new T.MeshLambertMaterial({ color: 0x717c77 }),
+      dark: new T.MeshLambertMaterial({ color: 0x29332f }),
+      yellow: new T.MeshLambertMaterial({ color: 0xe7be3e }),
+      lamp: new T.MeshBasicMaterial({ color: 0xf2eed5 }),
+      curb: new T.MeshLambertMaterial({ color: 0xc5c4b8 }),
+      plants: new T.MeshLambertMaterial({ color: 0x658465 })
+    };
+    const signalMaterials = Array.from({ length: 2 }, () => [
+      new T.MeshBasicMaterial({ color: 0xff4040 }),
+      new T.MeshBasicMaterial({ color: 0x684d17 }),
+      new T.MeshBasicMaterial({ color: 0x164431 })
+    ]);
+    function updateSignals(time) {
+      const phase = time % 32;
+      for (let axis = 0; axis < 2; axis++) {
+        const green = axis === 0 ? phase < 13 : phase >= 16 && phase < 29;
+        const amber = axis === 0 ? phase >= 13 && phase < 16 : phase >= 29;
+        signalMaterials[axis][0].color.setHex(!green && !amber ? 0xff4040 : 0x581b1b);
+        signalMaterials[axis][1].color.setHex(amber ? 0xffb52b : 0x684d17);
+        signalMaterials[axis][2].color.setHex(green ? 0x43f293 : 0x164431);
+      }
+    }
     const roadTypes = new Set(['motorway', 'motorway_link', 'trunk', 'trunk_link', 'primary', 'primary_link', 'secondary', 'secondary_link', 'tertiary', 'tertiary_link', 'residential', 'unclassified', 'living_street', 'service']);
     const geometryBox = new T.BoxGeometry(1, 1, 1);
     function box(parent, width, height, depth, x, y, z, color) {
@@ -298,11 +321,43 @@
     if (!paths.length || !buildings.length) throw new Error('地圖資料不完整，無法開始遊戲。');
     const mapRender = new T.Group();
     scene.add(mapRender);
+    function streetBox(parent, material, width, height, depth, x, y, z, angle = 0) {
+      const mesh = new T.Mesh(new T.BoxGeometry(width, height, depth), material);
+      mesh.position.set(x, y, z);
+      mesh.rotation.y = angle;
+      parent.add(mesh);
+    }
     function createCrossings() {
-      const junctions = new Map(), crossings = new T.Group();
+      const junctions = new Map(), crossings = new T.Group(), lamps = [];
       for (const record of featureRegistry.values()) {
         const road = record.road;
         if (!road || !road.drivable || road.labelOnly) continue;
+        for (let i = 1; i < road.pts.length; i++) {
+          const a = road.pts[i - 1], b = road.pts[i], dx = b.x - a.x, dz = b.z - a.z, length = Math.hypot(dx, dz);
+          if (length < 25) continue;
+          const ux = dx / length, uz = dz / length, nx = -uz, nz = ux;
+          if (road.width >= 12 && length > 45) {
+            const medianLength = length - 30, x = (a.x + b.x) / 2, z = (a.z + b.z) / 2;
+            if (clearAt(x, z, 0.6)) {
+              const angle = Math.atan2(ux, uz);
+              streetBox(crossings, streetMaterials.curb, 0.85, 0.22, medianLength, x, 0.11, z, angle);
+              streetBox(crossings, streetMaterials.plants, 0.58, 0.16, medianLength - 1, x, 0.3, z, angle);
+            }
+          }
+          const count = Math.floor(length / 55);
+          for (let j = 0; j < count && lamps.length < 300; j++) {
+            const t = (j + 0.5) / count, side = j % 2 ? -1 : 1;
+            const x = a.x + dx * t + nx * (road.width / 2 + 1.2) * side;
+            const z = a.z + dz * t + nz * (road.width / 2 + 1.2) * side;
+            if (!clearAt(x, z, 0.3) || lamps.some(p => Math.hypot(p.x - x, p.z - z) < 25)) continue;
+            lamps.push({ x, z });
+            streetBox(crossings, streetMaterials.pole, 0.16, 7, 0.16, x, 3.5, z);
+            for (let stripe = 0; stripe < 4; stripe++) streetBox(crossings, stripe % 2 ? streetMaterials.dark : streetMaterials.yellow, 0.19, 0.18, 0.19, x, 0.12 + stripe * 0.18, z);
+            const angle = Math.atan2(-nx, -nz);
+            streetBox(crossings, streetMaterials.pole, 0.12, 0.12, 1.9, x - nx * side * 0.9, 6.95, z - nz * side * 0.9, angle);
+            streetBox(crossings, streetMaterials.lamp, 0.45, 0.12, 0.65, x - nx * side * 1.8, 6.85, z - nz * side * 1.8, angle);
+          }
+        }
         for (let i = 0; i < road.pts.length; i++) {
           const point = road.pts[i], key = `${Math.round(point.x * 10)},${Math.round(point.z * 10)}`;
           let junction = junctions.get(key);
@@ -319,6 +374,7 @@
           }
         }
       }
+      const signalPoles = [];
       for (const junction of junctions.values()) {
         if (junction.directions.length < 3 || (junction.names.size < 2 && junction.directions.length < 4)) continue;
         for (const dir of junction.directions) {
@@ -327,6 +383,23 @@
           const x = junction.point.x + dir.x * offset, z = junction.point.z + dir.z * offset;
           if (!clearAt(x, z, 0.5)) continue;
           roadSegment({ x: x - dir.x * 1.5, z: z - dir.z * 1.5 }, { x: x + dir.x * 1.5, z: z + dir.z * 1.5 }, dir.width * 0.8, crossingMaterial, 0.04, crossings);
+          const nx = -dir.z, nz = dir.x;
+          const px = x + nx * (dir.width / 2 + 1.1), pz = z + nz * (dir.width / 2 + 1.1);
+          if (signalPoles.length >= 180 || !clearAt(px, pz, 0.35) || signalPoles.some(p => Math.hypot(p.x - px, p.z - pz) < 5)) continue;
+          signalPoles.push({ x: px, z: pz });
+          const angle = Math.atan2(-nx, -nz), hx = px - nx * 2.2, hz = pz - nz * 2.2;
+          streetBox(crossings, streetMaterials.pole, 0.2, 6, 0.2, px, 3, pz);
+          streetBox(crossings, streetMaterials.pole, 0.16, 0.16, 2.5, px - nx * 1.2, 5.85, pz - nz * 1.2, angle);
+          streetBox(crossings, streetMaterials.dark, 1.65, 0.65, 0.4, hx, 5.55, hz, Math.atan2(-nx, -nz) + Math.PI / 2);
+          const axis = Math.abs(dir.x) > Math.abs(dir.z) ? 0 : 1;
+          for (let lamp = 0; lamp < 3; lamp++) {
+            const along = (lamp - 1) * 0.5;
+            for (const side of [-1, 1]) {
+              streetBox(crossings, signalMaterials[axis][lamp], 0.33, 0.33, 0.06,
+                hx + nx * along + dir.x * side * 0.22, 5.55, hz + nz * along + dir.z * side * 0.22,
+                Math.atan2(-nx, -nz) + Math.PI / 2);
+            }
+          }
         }
       }
       return crossings;
@@ -800,7 +873,7 @@
       shadow: pedestrianMesh(shadowGeometry, shadowMaterial)
     };
     const personPartMultipliers = { torso: 1, head: 1, hair: 1, hairBack: 1, arms: 2, hands: 2, legs: 2, shoes: 2, shadow: 1 };
-    const personPartObject = new T.Object3D(), personPartMatrix = new T.Matrix4(), hiddenPersonMatrix = new T.Matrix4().makeScale(0, 0, 0);
+    const personPartObject = new T.Object3D(), personPartMatrix = new T.Matrix4(), personShadowMatrix = new T.Matrix4(), hiddenPersonMatrix = new T.Matrix4().makeScale(0, 0, 0);
     function setPersonColor(mesh, index, color) {
       mesh.setColorAt(index, new T.Color(color));
       mesh.instanceColor.needsUpdate = true;
@@ -843,7 +916,9 @@
           updatePersonPart(personParts.legs, index, matrix, sign * 0.11, 0.94 - 0.42 * Math.cos(legAngle), -0.42 * Math.sin(legAngle), 0.17, 0.84, 0.2, legAngle);
           updatePersonPart(personParts.shoes, index, matrix, sign * 0.11, 0.94 - 0.85 * Math.cos(legAngle), -0.85 * Math.sin(legAngle) - 0.05, 0.18, 0.1, 0.28, legAngle);
         }
-        updatePersonPart(personParts.shadow, slot, matrix, 0, 0.045, 0, 1.15, 1.15, 1, -Math.PI / 2);
+        personShadowMatrix.makeTranslation(group.position.x, 0, group.position.z);
+        const shadowScale = 1.15 * Math.max(0.35, 1 - group.position.y / 8);
+        updatePersonPart(personParts.shadow, slot, personShadowMatrix, 0, 0.045, 0, shadowScale, shadowScale, 1, -Math.PI / 2);
       }
       for (const mesh of Object.values(personParts)) mesh.instanceMatrix.needsUpdate = true;
     }
@@ -927,7 +1002,7 @@
     function approachingOverlap(nextOverlap, previousOverlap, oldDistance, newDistance) {
       return nextOverlap && (!previousOverlap || newDistance < oldDistance - 0.000001);
     }
-    function carPositionBlocked(car, x, z, heading, includePlayer) {
+    function carPositionBlocked(car, x, z, heading, includePlayer, ignorePedestrians = false) {
       const oldX = car.group.position.x, oldZ = car.group.position.z;
       for (const other of vehicles) {
         if (other === car) continue;
@@ -935,7 +1010,7 @@
         const next = carsOverlap(car, x, z, heading, other);
         if (next && approachingOverlap(next, carsOverlap(car, oldX, oldZ, car.heading, other), distanceSquared(oldX, oldZ, p.x, p.z), distanceSquared(x, z, p.x, p.z))) return true;
       }
-      for (const person of pedestrians) {
+      if (!ignorePedestrians) for (const person of pedestrians) {
         const p = person.group.position;
         const next = carCircleOverlap(car, x, z, heading, p.x, p.z, 0.4);
         if (next && approachingOverlap(next, carCircleOverlap(car, oldX, oldZ, car.heading, p.x, p.z, 0.4), distanceSquared(oldX, oldZ, p.x, p.z), distanceSquared(x, z, p.x, p.z))) return true;
@@ -945,6 +1020,75 @@
         if (next && approachingOverlap(next, carCircleOverlap(car, oldX, oldZ, car.heading, player.x, player.z, 0.48), distanceSquared(oldX, oldZ, player.x, player.z), distanceSquared(x, z, player.x, player.z))) return true;
       }
       return false;
+    }
+    function launchPedestrians(car, oldX, oldZ, x, z, heading, speed) {
+      const dx = x - oldX, dz = z - oldZ, distance = Math.hypot(dx, dz);
+      if (distance < 0.0001 || speed < 2.5) return;
+      const steps = Math.max(1, Math.ceil(distance / 0.3));
+      for (const person of pedestrians) {
+        const p = person.group.position;
+        if (person.impact || p.y > 1.5) continue;
+        let hit = false;
+        for (let step = 0; step <= steps; step++) {
+          const t = step / steps, cx = oldX + dx * t, cz = oldZ + dz * t;
+          if (carCircleOverlap(car, cx, cz, heading, p.x, p.z, 0.4)) { hit = true; break; }
+        }
+        if (!hit || distanceSquared(x, z, p.x, p.z) >= distanceSquared(oldX, oldZ, p.x, p.z)) continue;
+        const force = Math.min(13, 2 + speed * 0.7);
+        person.impact = { vx: dx / distance * force, vz: dz / distance * force, vy: Math.min(8, 2.8 + speed * 0.3), state: 'air', time: 0 };
+        person.moving = false;
+      }
+    }
+    function resumePedestrian(person) {
+      const pos = person.group.position;
+      if (!clearAt(pos.x, pos.z, 0.5) || !loadedAt(pos.x, pos.z)) return false;
+      if (vehicles.some(car => carCircleOverlap(car, car.group.position.x, car.group.position.z, car.heading, pos.x, pos.z, 0.6))) return false;
+      if (pedestrians.some(other => other !== person && Math.hypot(other.group.position.x - pos.x, other.group.position.z - pos.z) < 0.9)) return false;
+      if (!player.vehicle && Math.hypot(player.x - pos.x, player.z - pos.z) < 1) return false;
+      const previous = person.path, baseAngle = Math.atan2(previous.b.z - previous.a.z, previous.b.x - previous.a.x);
+      for (const length of [12, 8, 4]) for (let i = 0; i < 8; i++) {
+        const angle = baseAngle + i * Math.PI / 4, dx = Math.cos(angle), dz = Math.sin(angle);
+        let clear = true;
+        for (let d = 1; d <= length; d++) {
+          const x = pos.x + dx * d, z = pos.z + dz * d;
+          if (!loadedAt(x, z) || !clearAt(x, z, 0.5)) { clear = false; break; }
+        }
+        if (!clear) continue;
+        person.path = { a: { x: pos.x, z: pos.z }, b: { x: pos.x + dx * length, z: pos.z + dz * length }, length, offset: 0 };
+        person.progress = 0; person.dir = 1;
+        person.impact = null; person.group.rotation.z = 0; person.group.position.y = 0;
+        return true;
+      }
+      return false;
+    }
+    function updateImpact(person, dt) {
+      const impact = person.impact, pos = person.group.position;
+      impact.time += dt;
+      if (impact.state === 'air') {
+        const x = pos.x + impact.vx * dt, z = pos.z + impact.vz * dt;
+        if (loadedAt(x, z)) { pos.x = x; pos.z = z; }
+        else { impact.vx = 0; impact.vz = 0; }
+        impact.vy -= 18 * dt;
+        pos.y += impact.vy * dt;
+        const wall = resolveBuildings(pos, 0.45, pos.y);
+        if (wall) {
+          const toward = impact.vx * wall.nx + impact.vz * wall.nz;
+          if (toward < 0) { impact.vx -= toward * wall.nx; impact.vz -= toward * wall.nz; }
+        }
+        person.group.rotation.z = Math.min(Math.PI / 2, impact.time * 4);
+        if (pos.y <= 0.14 && impact.vy < 0) {
+          pos.y = 0.14; impact.state = 'down'; impact.time = 0;
+        }
+      } else if (impact.state === 'down') {
+        if (impact.time >= 1.2) { impact.state = 'rising'; impact.time = 0; }
+      } else {
+        const t = Math.min(1, impact.time / 0.7);
+        person.group.rotation.z = (1 - t) * Math.PI / 2;
+        pos.y = 0.14 * (1 - t);
+        if (t >= 1 && !resumePedestrian(person)) {
+          pos.y = 0.14; person.group.rotation.z = Math.PI / 2; impact.state = 'down'; impact.time = 0;
+        }
+      }
     }
     function walkingPositionBlocked(x, z, oldX, oldZ, feet, excludedPerson = null) {
       for (const car of vehicles) {
@@ -1493,6 +1637,7 @@
     window.addEventListener('resize', resizeCamera);
     function updateActor(actor, dt, isCar) {
       if (actor.occupied || actor.parked) return;
+      if (!isCar && actor.impact) { updateImpact(actor, dt); return; }
       const p = actor.path;
       let next = actor.progress + actor.dir * actor.speed * dt / p.length;
       if (next >= 1) { next = 1; actor.dir = -1; }
@@ -1536,9 +1681,11 @@
         const oldX = car.group.position.x, oldZ = car.group.position.z;
         const x = oldX - Math.sin(heading) * car.driveSpeed * dt;
         const z = oldZ - Math.cos(heading) * car.driveSpeed * dt;
-        if (!checkLoadedPosition(x, z) || !clearAt(x, z, 2.45) || carPositionBlocked(car, x, z, heading, false)) {
+        const canHitPeople = Math.abs(car.driveSpeed) >= 2.5;
+        if (!checkLoadedPosition(x, z) || !clearAt(x, z, 2.45) || carPositionBlocked(car, x, z, heading, false, canHitPeople)) {
           car.driveSpeed = 0;
         } else {
+          if (canHitPeople) launchPedestrians(car, oldX, oldZ, x, z, heading, Math.abs(car.driveSpeed));
           car.group.position.x = x; car.group.position.z = z; car.heading = heading;
         }
         car.group.rotation.y = car.heading;
@@ -1688,6 +1835,7 @@
       const actualDt = Math.min((now - last) / 1000, 1); last = now;
       const steps = Math.max(1, Math.ceil(actualDt / 0.05)), dt = actualDt / steps;
       if (!mapOpen) elapsed += actualDt;
+      updateSignals(elapsed);
       if (active && !mapOpen) {
         for (let i = 0; i < steps; i++) {
           for (const car of vehicles) updateActor(car, dt, true);
