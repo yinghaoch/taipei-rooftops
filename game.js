@@ -1,0 +1,1082 @@
+(() => {
+  'use strict';
+  const error = document.getElementById('error');
+  try {
+    if (!window.THREE || !Array.isArray(window.TAIPEI_MAP)) throw new Error('遊戲資源載入失敗，請確認所有檔案都放在同一個資料夾。');
+    const T = window.THREE;
+    const root = document.getElementById('game');
+    const hint = document.getElementById('hint');
+    const mode = document.getElementById('mode');
+    const overlay = document.getElementById('overlay');
+    const minimap = document.getElementById('minimap');
+    const mapContext = minimap.getContext('2d');
+    const roadName = document.getElementById('road-name');
+    const worldMap = document.getElementById('world-map');
+    const worldMapCanvas = document.getElementById('world-map-canvas');
+    const worldMapContext = worldMapCanvas.getContext('2d');
+    const renderer = new T.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.setClearColor(0xa6c9c8);
+    root.appendChild(renderer.domElement);
+    const scene = new T.Scene();
+    scene.fog = new T.Fog(0xa6c9c8, 320, 900);
+    const camera = new T.PerspectiveCamera(54, innerWidth / innerHeight, 0.1, 1500);
+    scene.add(new T.HemisphereLight(0xeaf9f5, 0x607a67, 2.0));
+    const sun = new T.DirectionalLight(0xffedc9, 2.0);
+    sun.position.set(-80, 180, 90);
+    scene.add(sun);
+    const ground = new T.Mesh(new T.PlaneGeometry(2000, 2000), new T.MeshLambertMaterial({ color: 0x9cae92 }));
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.y = -0.07;
+    scene.add(ground);
+
+    const origin = { lon: 121.5645, lat: 25.03425 };
+    const project = p => ({ x: (p[0] - origin.lon) * 100900, z: (origin.lat - p[1]) * 111320 });
+    const buildings = [];
+    const roads = [];
+    const paths = [];
+    const pedestrianPaths = [];
+    const featureRegistry = new Map();
+    const colors = [0x9eb7b4, 0xb9c2b5, 0xc2bdb0, 0x9badaa, 0xb4c5bf, 0xc7c5b6];
+    const buildingMaterials = colors.map(color => new T.MeshLambertMaterial({ color }));
+    const edgeMaterial = new T.LineBasicMaterial({ color: 0x708c86, transparent: true, opacity: 0.35 });
+    const roadMaterial = new T.MeshLambertMaterial({ color: 0x6d7f79 });
+    const pathMaterial = new T.MeshLambertMaterial({ color: 0xb8bfa9 });
+    const lineMaterial = new T.MeshBasicMaterial({ color: 0xd5d9bb });
+    const roadTypes = new Set(['motorway', 'motorway_link', 'trunk', 'trunk_link', 'primary', 'primary_link', 'secondary', 'secondary_link', 'tertiary', 'tertiary_link', 'residential', 'unclassified', 'living_street', 'service']);
+    const geometryBox = new T.BoxGeometry(1, 1, 1);
+    function box(parent, width, height, depth, x, y, z, color) {
+      const mesh = new T.Mesh(geometryBox, new T.MeshLambertMaterial({ color }));
+      mesh.scale.set(width, height, depth);
+      mesh.position.set(x, y, z);
+      parent.add(mesh);
+      return mesh;
+    }
+    function roadSegment(a, b, width, material, y, parent = scene) {
+      const dx = b.x - a.x, dz = b.z - a.z, length = Math.hypot(dx, dz);
+      if (length < 0.5) return;
+      const road = new T.Mesh(new T.PlaneGeometry(width, length), material);
+      road.rotation.x = -Math.PI / 2;
+      road.rotation.z = Math.atan2(dx, dz);
+      road.position.set((a.x + b.x) / 2, y, (a.z + b.z) / 2);
+      parent.add(road);
+      return length;
+    }
+    function addFeature(feature, tileKey) {
+      const id = String(feature.id);
+      const existing = featureRegistry.get(id);
+      if (existing) { existing.tiles.add(tileKey); return existing; }
+      const pts = feature.points.map(project);
+      const group = new T.Group();
+      const record = { id, group, tiles: new Set([tileKey]), building: null, road: null, paths: [], pedestrianPaths: [] };
+      if (feature.building && pts.length >= 4) {
+        const heightTag = parseFloat(feature.height);
+        const levels = parseFloat(feature.levels);
+        const height = Math.max(8, Math.min(115, Number.isFinite(heightTag) ? heightTag : Number.isFinite(levels) ? levels * 3.2 : 18));
+        const shape = new T.Shape();
+        pts.forEach((p, i) => i ? shape.lineTo(p.x, -p.z) : shape.moveTo(p.x, -p.z));
+        shape.closePath();
+        const geometry = new T.ExtrudeGeometry(shape, { depth: height, bevelEnabled: false });
+        geometry.rotateX(-Math.PI / 2);
+        const mesh = new T.Mesh(geometry, buildingMaterials[buildings.length % buildingMaterials.length]);
+        group.add(mesh);
+        const edges = new T.LineSegments(new T.EdgesGeometry(geometry, 35), edgeMaterial);
+        group.add(edges);
+        const bounds = {
+          minX: Math.min(...pts.map(p => p.x)), maxX: Math.max(...pts.map(p => p.x)),
+          minZ: Math.min(...pts.map(p => p.z)), maxZ: Math.max(...pts.map(p => p.z))
+        };
+        record.building = { pts, height, name: feature.name, bounds, mesh };
+        buildings.push(record.building);
+      } else if (feature.highway) {
+        const drivable = roadTypes.has(feature.highway);
+        const width = drivable ? (['motorway', 'trunk', 'primary'].includes(feature.highway) ? 14 : feature.highway === 'secondary' ? 12 : 8) : 2.2;
+        const bounds = {
+          minX: Math.min(...pts.map(p => p.x)), maxX: Math.max(...pts.map(p => p.x)),
+          minZ: Math.min(...pts.map(p => p.z)), maxZ: Math.max(...pts.map(p => p.z))
+        };
+        record.road = { pts, width, drivable, name: feature.name, bounds, labelOnly: !!feature.labelOnly };
+        roads.push(record.road);
+        for (let i = 1; !feature.labelOnly && i < pts.length; i++) {
+          const a = pts[i - 1], b = pts[i];
+          const length = roadSegment(a, b, width, drivable ? roadMaterial : pathMaterial, drivable ? 0.01 : 0.025, group);
+          if (!length) continue;
+          if (drivable && length > 16) {
+            const path = { a, b, length };
+            paths.push(path); record.paths.push(path);
+            if (length > 24) roadSegment(a, b, 0.12, lineMaterial, 0.035, group);
+          }
+          if (length > 10) {
+            const path = { a, b, length, offset: drivable ? width / 2 + 1.3 : 0 };
+            pedestrianPaths.push(path); record.pedestrianPaths.push(path);
+          }
+        }
+      }
+      featureRegistry.set(id, record);
+      return record;
+    }
+    for (const feature of window.TAIPEI_MAP) addFeature(feature, '0,0');
+    if (!paths.length || !buildings.length) throw new Error('地圖資料不完整，無法開始遊戲。');
+    const mapRender = new T.Group();
+    scene.add(mapRender);
+    function rebuildMapRender() {
+      for (const object of mapRender.children) object.geometry.dispose();
+      mapRender.clear();
+      const batches = new Map();
+      for (const record of featureRegistry.values()) {
+        for (const object of record.group.children) {
+          let list = batches.get(object.material);
+          if (!list) { list = []; batches.set(object.material, list); }
+          object.updateMatrix();
+          let geometry = object.geometry.clone();
+          geometry.applyMatrix4(object.matrix);
+          if (geometry.index) {
+            const expanded = geometry.toNonIndexed();
+            geometry.dispose(); geometry = expanded;
+          }
+          list.push({ geometry, line: object.isLineSegments });
+        }
+      }
+      for (const [material, list] of batches) {
+        let length = 0;
+        for (const item of list) length += item.geometry.getAttribute('position').count * 3;
+        const positions = new Float32Array(length);
+        const normals = list[0].line ? null : new Float32Array(length);
+        let offset = 0;
+        for (const item of list) {
+          const position = item.geometry.getAttribute('position');
+          positions.set(position.array, offset);
+          if (normals) normals.set(item.geometry.getAttribute('normal').array, offset);
+          offset += position.count * 3;
+          item.geometry.dispose();
+        }
+        const geometry = new T.BufferGeometry();
+        geometry.setAttribute('position', new T.BufferAttribute(positions, 3));
+        if (normals) geometry.setAttribute('normal', new T.BufferAttribute(normals, 3));
+        mapRender.add(list[0].line ? new T.LineSegments(geometry, material) : new T.Mesh(geometry, material));
+      }
+    }
+    rebuildMapRender();
+
+    function polygonContains(x, z, pts) {
+      let inside = false;
+      for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const a = pts[i], b = pts[j];
+        if ((a.z > z) !== (b.z > z) && x < (b.x - a.x) * (z - a.z) / (b.z - a.z) + a.x) inside = !inside;
+      }
+      return inside;
+    }
+    function closestWall(x, z, building) {
+      let best = Infinity, nx = 0, nz = 0;
+      for (let i = 1; i < building.pts.length; i++) {
+        const a = building.pts[i - 1], b = building.pts[i];
+        const dx = b.x - a.x, dz = b.z - a.z;
+        const denom = dx * dx + dz * dz;
+        if (!denom) continue;
+        const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / denom));
+        const vx = x - (a.x + dx * t), vz = z - (a.z + dz * t);
+        const d = Math.hypot(vx, vz);
+        if (d < best) { best = d; nx = d > 0.0001 ? vx / d : -dz / Math.sqrt(denom); nz = d > 0.0001 ? vz / d : dx / Math.sqrt(denom); }
+      }
+      const inside = polygonContains(x, z, building.pts);
+      return { distance: best, nx: inside ? -nx : nx, nz: inside ? -nz : nz, inside };
+    }
+    function nearBuilding(x, z, building, radius) {
+      const b = building.bounds;
+      return x >= b.minX - radius && x <= b.maxX + radius && z >= b.minZ - radius && z <= b.maxZ + radius;
+    }
+    function resolveBuildings(position, radius, feet) {
+      let contact = null;
+      for (const building of buildings) {
+        if (feet >= building.height - 0.03) continue;
+        if (!nearBuilding(position.x, position.z, building, radius + 0.8)) continue;
+        const wall = closestWall(position.x, position.z, building);
+        if (wall.inside || wall.distance < radius) {
+          const push = wall.inside ? radius + wall.distance : radius - wall.distance;
+          position.x += wall.nx * push;
+          position.z += wall.nz * push;
+          contact = wall;
+        } else if (wall.distance < radius + 0.8) contact = wall;
+      }
+      return contact;
+    }
+    function clearAt(x, z, radius = 1.5) {
+      return buildings.every(b => {
+        if (!nearBuilding(x, z, b, radius)) return true;
+        const w = closestWall(x, z, b);
+        return !w.inside && w.distance > radius;
+      });
+    }
+    let streetLabels = [];
+    const streetSigns = new T.Group();
+    scene.add(streetSigns);
+    function rebuildStreetLabels(centerX, centerZ) {
+      streetSigns.traverse(object => {
+        if (object.isSprite) object.material.map.dispose();
+        if (object.material) object.material.dispose();
+      });
+      streetSigns.clear();
+      const streetByName = new Map();
+      for (const road of roads) {
+        if (!road.drivable || !road.name) continue;
+        for (let i = 1; i < road.pts.length; i++) {
+          const a = road.pts[i - 1], b = road.pts[i], length = Math.hypot(b.x - a.x, b.z - a.z);
+          const midpoint = { x: (a.x + b.x) / 2, z: (a.z + b.z) / 2 };
+          if (length < 8 || Math.abs(midpoint.x - centerX) > 750 || Math.abs(midpoint.z - centerZ) > 750) continue;
+          const previous = streetByName.get(road.name);
+          if (!previous || length > previous.length) streetByName.set(road.name, { name: road.name, a, b, length, width: road.width });
+        }
+      }
+      streetLabels = [...streetByName.values()].sort((a, b) => b.width - a.width || b.length - a.length);
+      for (const street of streetLabels) {
+        const dx = (street.b.x - street.a.x) / street.length, dz = (street.b.z - street.a.z) / street.length;
+        let location = null;
+        for (const t of [0.5, 0.3, 0.7]) {
+          for (const side of [-1, 1]) {
+            const x = street.a.x + dx * street.length * t - dz * (street.width / 2 + 1) * side;
+            const z = street.a.z + dz * street.length * t + dx * (street.width / 2 + 1) * side;
+            if (clearAt(x, z, 0.4)) { location = { x, z }; break; }
+          }
+          if (location) break;
+        }
+        if (!location) continue;
+        const pole = box(streetSigns, 0.13, 3.2, 0.13, location.x, 1.6, location.z, 0x637670);
+        const signCanvas = document.createElement('canvas');
+        signCanvas.width = 512; signCanvas.height = 192;
+        const c = signCanvas.getContext('2d');
+        c.fillStyle = '#206746'; c.fillRect(4, 4, 504, 184);
+        c.strokeStyle = '#ebf4dd'; c.lineWidth = 6; c.strokeRect(7, 7, 498, 178);
+        c.fillStyle = '#f6f8e9'; c.textAlign = 'center'; c.textBaseline = 'middle';
+        c.font = 'bold 68px "Microsoft JhengHei", sans-serif'; c.fillText(street.name, 256, 96, 470);
+        const sign = new T.Sprite(new T.SpriteMaterial({ map: new T.CanvasTexture(signCanvas), transparent: true }));
+        sign.position.set(pole.position.x, 3.5, pole.position.z);
+        sign.scale.set(5.2, 1.95, 1);
+        streetSigns.add(sign);
+      }
+    }
+    paths.sort((a, b) => Math.hypot(a.a.x, a.a.z) - Math.hypot(b.a.x, b.a.z));
+    const startPath = paths.find(p => clearAt((p.a.x + p.b.x) / 2, (p.a.z + p.b.z) / 2, 4)) || paths[0];
+    const trafficPaths = [];
+    for (const path of paths) {
+      const dx = (path.b.x - path.a.x) / path.length, dz = (path.b.z - path.a.z) / path.length;
+      for (const lane of [-1.5, 1.5]) {
+        let start = null, previous = null;
+        const steps = Math.ceil(path.length / 2);
+        for (let i = 0; i <= steps; i++) {
+          const point = { x: path.a.x + dx * path.length * i / steps - dz * lane, z: path.a.z + dz * path.length * i / steps + dx * lane };
+          const safe = Math.abs(point.x) <= 265 && Math.abs(point.z) <= 245 && clearAt(point.x, point.z, 3.5);
+          if (safe) {
+            if (!start) start = point;
+            previous = point;
+          }
+          if ((!safe || i === steps) && start && previous) {
+            const length = Math.hypot(previous.x - start.x, previous.z - start.z);
+            if (length >= 12) trafficPaths.push({ a: start, b: previous, length });
+            start = null; previous = null;
+          }
+        }
+      }
+    }
+    if (!trafficPaths.length) throw new Error('無法建立安全的車輛路線。');
+    const spawn = { x: (startPath.a.x + startPath.b.x) / 2, z: (startPath.a.z + startPath.b.z) / 2 };
+    const player = { x: spawn.x, y: 0, z: spawn.z, vy: 0, vx: 0, vz: 0, grounded: true, wall: null, vehicle: null };
+    rebuildStreetLabels(player.x, player.z);
+    const avatar = new T.Group();
+    const plushGeometry = new T.SphereGeometry(1, 16, 12);
+    function plush(x, y, z, sx, sy, sz, color, angle = 0) {
+      const mesh = new T.Mesh(plushGeometry, new T.MeshLambertMaterial({ color }));
+      mesh.position.set(x, y, z); mesh.scale.set(sx, sy, sz); mesh.rotation.z = angle;
+      avatar.add(mesh);
+      return mesh;
+    }
+    const brown = 0xa97759, cream = 0xe7d59a, dark = 0x202c2b;
+    plush(0, 0.94, 0, 0.47, 0.62, 0.34, brown);
+    plush(0, 0.96, -0.315, 0.3, 0.38, 0.06, cream);
+    plush(0, 1.8, 0, 0.53, 0.53, 0.42, brown);
+    plush(-0.57, 1.78, 0, 0.34, 0.22, 0.19, brown, -0.55);
+    plush(0.57, 1.78, 0, 0.34, 0.22, 0.19, brown, 0.55);
+    plush(-0.62, 1.81, -0.1, 0.25, 0.12, 0.12, cream, -0.55);
+    plush(0.62, 1.81, -0.1, 0.25, 0.12, 0.12, cream, 0.55);
+    plush(0, 1.58, -0.39, 0.37, 0.25, 0.2, cream);
+    plush(0, 1.64, -0.57, 0.16, 0.14, 0.1, dark);
+    for (const x of [-0.2, 0.2]) {
+      plush(x, 1.94, -0.35, 0.1, 0.14, 0.055, 0xf7f7e9);
+      plush(x, 1.94, -0.4, 0.048, 0.075, 0.025, dark);
+    }
+    function limb(x, jointY, meshY, sx, sy, sz, angle = 0) {
+      const joint = new T.Group();
+      joint.position.set(x, jointY, 0);
+      joint.rotation.z = angle;
+      const mesh = plush(0, 0, 0, sx, sy, sz, brown);
+      avatar.remove(mesh);
+      mesh.position.y = meshY;
+      joint.add(mesh);
+      avatar.add(joint);
+      return joint;
+    }
+    const leftArm = limb(-0.49, 1.25, -0.27, 0.15, 0.42, 0.16, -0.2);
+    const rightArm = limb(0.49, 1.25, -0.27, 0.15, 0.42, 0.16, 0.2);
+    const leftLeg = limb(-0.23, 0.58, -0.28, 0.23, 0.32, 0.27);
+    const rightLeg = limb(0.23, 0.58, -0.28, 0.23, 0.32, 0.27);
+    const tail = plush(0, 0.65, 0.36, 0.12, 0.24, 0.12, brown, -0.4);
+    scene.add(avatar);
+
+    const vehicles = [];
+    const carModels = [
+      { name: 'Toyota Corolla', type: 'sedan', color: 0xe5ddd1, width: 1.95, length: 4.3, body: 0.62, cabin: 0.65, roof: 2.15 },
+      { name: 'Porsche 911', type: 'sports', color: 0xd86f4f, width: 2.05, length: 4.1, body: 0.48, cabin: 0.42, roof: 1.65 },
+      { name: 'Honda CR-V', type: 'suv', color: 0x6a9299, width: 2.05, length: 4.45, body: 0.82, cabin: 0.8, roof: 2.55 },
+      { name: 'Tesla Model 3', type: 'sedan', color: 0xdddddc, width: 2.0, length: 4.45, body: 0.58, cabin: 0.54, roof: 2.2 },
+      { name: 'BMW M4', type: 'sports', color: 0x526d7d, width: 2.05, length: 4.35, body: 0.52, cabin: 0.5, roof: 1.85 },
+      { name: 'Nissan March', type: 'hatchback', color: 0xe8b663, width: 1.78, length: 3.65, body: 0.63, cabin: 0.7, roof: 2.1 }
+    ];
+    const carLabels = new Map();
+    function modelLabel(name) {
+      if (!carLabels.has(name)) {
+        const canvas = document.createElement('canvas');
+        canvas.width = 256; canvas.height = 64;
+        const c = canvas.getContext('2d');
+        c.fillStyle = 'rgba(20, 45, 40, 0.85)';
+        c.fillRect(4, 8, 248, 48);
+        c.fillStyle = '#f6f7e9'; c.textAlign = 'center'; c.textBaseline = 'middle';
+        c.font = 'bold 22px sans-serif'; c.fillText(name, 128, 32, 235);
+        const texture = new T.CanvasTexture(canvas);
+        carLabels.set(name, new T.SpriteMaterial({ map: texture, transparent: true, depthTest: false }));
+      }
+      const sprite = new T.Sprite(carLabels.get(name));
+      sprite.scale.set(4.2, 1.05, 1);
+      return sprite;
+    }
+    const tireGeometry = new T.CylinderGeometry(0.36, 0.36, 0.25, 16);
+    const hubGeometry = new T.CylinderGeometry(0.21, 0.21, 0.27, 16);
+    function profileMesh(parent, points, width, material) {
+      const shape = new T.Shape();
+      points.forEach(([x, y], i) => i ? shape.lineTo(x, y) : shape.moveTo(x, y));
+      shape.closePath();
+      const geometry = new T.ExtrudeGeometry(shape, { depth: width, bevelEnabled: false });
+      geometry.rotateY(Math.PI / 2);
+      geometry.translate(-width / 2, 0, 0);
+      const mesh = new T.Mesh(geometry, material);
+      mesh.userData.ownedGeometry = true;
+      parent.add(mesh);
+      return mesh;
+    }
+    function makeCar(path, index) {
+      const model = carModels[index % carModels.length];
+      const group = new T.Group();
+      const bodyY = 0.35 + model.body / 2;
+      const cabinY = 0.35 + model.body + model.cabin / 2;
+      const top = 0.35 + model.body;
+      profileMesh(group, [
+        [-model.length / 2, 0.35], [model.length / 2, 0.35],
+        [model.length / 2, bodyY + 0.04], [model.length * 0.35, top],
+        [-model.length * 0.37, top], [-model.length / 2, bodyY + 0.08]
+      ], model.width, new T.MeshLambertMaterial({ color: model.color }));
+      profileMesh(group, [
+        [-model.roof * 0.65, top], [model.roof * 0.65, top],
+        [model.roof * 0.36, top + model.cabin], [-model.roof * 0.36, top + model.cabin]
+      ], model.width * 0.84, new T.MeshLambertMaterial({ color: 0x547b81, transparent: true, opacity: 0.6 }));
+      const driver = box(group, 0.32, 0.32, 0.32, -0.38, cabinY, -0.35, 0xd3a486);
+      const dogDriver = new T.Group();
+      const dogHead = new T.Mesh(plushGeometry, new T.MeshLambertMaterial({ color: brown }));
+      dogHead.scale.set(0.25, 0.25, 0.23);
+      dogDriver.add(dogHead);
+      for (const x of [-0.25, 0.25]) {
+        const ear = new T.Mesh(plushGeometry, new T.MeshLambertMaterial({ color: brown }));
+        ear.scale.set(0.16, 0.1, 0.1); ear.position.x = x; dogDriver.add(ear);
+      }
+      dogDriver.position.set(-0.38, cabinY + 0.04, -0.35);
+      dogDriver.visible = false;
+      group.add(dogDriver);
+      box(group, model.width * 0.75, 0.08, model.roof * 0.7, 0, top + model.cabin, 0, model.color);
+      const wheels = [];
+      for (const x of [-model.width / 2, model.width / 2]) for (const z of [-model.length * 0.31, model.length * 0.31]) {
+        const wheel = new T.Group();
+        wheel.position.set(x, 0.36, z);
+        const tire = new T.Mesh(tireGeometry, new T.MeshLambertMaterial({ color: 0x202827 }));
+        tire.rotation.z = Math.PI / 2; wheel.add(tire);
+        const hub = new T.Mesh(hubGeometry, new T.MeshLambertMaterial({ color: 0xaeb8b3 }));
+        hub.rotation.z = Math.PI / 2; wheel.add(hub);
+        group.add(wheel); wheels.push(wheel);
+      }
+      for (const x of [-0.62, 0.62]) {
+        box(group, 0.36, 0.13, 0.08, x, bodyY + 0.04, -model.length / 2 - 0.04, 0xffedb5);
+        box(group, 0.36, 0.13, 0.08, x, bodyY + 0.04, model.length / 2 + 0.04, 0xb64c3f);
+      }
+      box(group, model.width * 0.63, 0.15, 0.06, 0, bodyY - 0.08, -model.length / 2 - 0.035, 0x273b38);
+      box(group, 0.48, 0.16, 0.04, 0, 0.45, model.length / 2 + 0.05, 0xebe8d7);
+      const doors = {};
+      for (const side of [-1, 1]) {
+        const door = new T.Group();
+        door.position.set(side * (model.width / 2 + 0.015), 0, -0.65);
+        box(door, 0.07, model.body * 0.72, 1.35, 0, bodyY, 0.675, model.color);
+        box(door, 0.09, 0.06, 0.28, side * 0.04, bodyY + model.body * 0.18, 1.02, 0x303d39);
+        const glass = box(door, 0.05, model.cabin * 0.7, 1.18, 0, top + model.cabin * 0.36, 0.66, 0x709a9d);
+        glass.material.transparent = true; glass.material.opacity = 0.45;
+        box(door, 0.17, 0.14, 0.27, side * 0.1, top + 0.12, -0.03, model.color);
+        group.add(door); doors[side] = door;
+      }
+      if (model.type === 'sports') box(group, model.width * 0.85, 0.1, 0.3, 0, bodyY + model.body * 0.6, model.length * 0.43, 0x333e3b);
+      if (model.type === 'suv') for (const x of [-0.7, 0.7]) box(group, 0.08, 0.08, model.roof * 0.8, x, cabinY + model.cabin / 2 + 0.08, -0.15, 0x3e4d49);
+      const label = modelLabel(model.name);
+      label.position.y = 0.35 + model.body + model.cabin + 1.0;
+      group.add(label);
+      scene.add(group);
+      const car = { group, driver, dogDriver, label, model, doors, wheels, path, progress: (index * 0.23) % 1, dir: index % 2 ? -1 : 1, speed: 5 + (index % 4), heading: 0, occupied: false, parked: false };
+      vehicles.push(car);
+      return car;
+    }
+    for (let i = 0; i < Math.min(trafficPaths.length, 18); i++) makeCar(trafficPaths[i], i);
+    const pedestrians = [];
+    function makePedestrian(path, i) {
+      const group = new T.Group();
+      box(group, 0.45, 0.75, 0.3, 0, 1.1, 0, [0x536e68, 0xc88871, 0xf0d4aa, 0x627f93][i % 4]);
+      box(group, 0.4, 0.43, 0.4, 0, 1.7, 0, 0xc39277);
+      box(group, 0.38, 0.72, 0.28, 0, 0.37, 0, 0x35433e);
+      scene.add(group);
+      const person = { group, path, progress: (i * 0.37) % 1, dir: i % 2 ? 1 : -1, speed: 1 + (i % 3) * 0.25 };
+      pedestrians.push(person);
+      return person;
+    }
+    for (let i = 0; i < Math.min(pedestrianPaths.length, 30); i++) makePedestrian(pedestrianPaths[i], i);
+    const tileWidth = 0.005 * 100900, tileHeight = 0.0045 * 111320;
+    const tiles = new Map([['0,0', { key: '0,0', ix: 0, iz: 0, features: new Set(), cars: [], people: [] }]]);
+    const tileQueue = [];
+    const queuedTiles = new Set();
+    const failedTiles = new Map();
+    const mapStatus = document.getElementById('map-status');
+    let loadingTile = false;
+    let nextTileCheck = 0;
+    let nextBlockedNotice = 0;
+    function tileAt(x, z) {
+      return { ix: Math.floor((x + tileWidth / 2) / tileWidth), iz: Math.floor((z + tileHeight / 2) / tileHeight) };
+    }
+    function tileKey(ix, iz) { return `${ix},${iz}`; }
+    function loadedAt(x, z) {
+      const tile = tileAt(x, z);
+      return tiles.has(tileKey(tile.ix, tile.iz));
+    }
+    function removeItem(list, item) {
+      const index = list.indexOf(item);
+      if (index >= 0) list.splice(index, 1);
+    }
+    function removeTile(tile) {
+      for (const car of tile.cars) {
+        if (car.occupied) continue;
+        scene.remove(car.group);
+        car.group.traverse(object => {
+          if (object.isMesh) object.material.dispose();
+          if (object.userData.ownedGeometry) object.geometry.dispose();
+        });
+        removeItem(vehicles, car);
+      }
+      for (const person of tile.people) {
+        scene.remove(person.group);
+        person.group.traverse(object => { if (object.isMesh) object.material.dispose(); });
+        removeItem(pedestrians, person);
+      }
+      for (const id of tile.features) {
+        const record = featureRegistry.get(id);
+        if (!record) continue;
+        record.tiles.delete(tile.key);
+        if (record.tiles.size) continue;
+        scene.remove(record.group);
+        record.group.traverse(object => {
+          if (object.geometry) object.geometry.dispose();
+          if (object.material && ![roadMaterial, pathMaterial, lineMaterial, edgeMaterial, ...buildingMaterials].includes(object.material)) object.material.dispose();
+        });
+        if (record.building) {
+          removeItem(buildings, record.building);
+        }
+        if (record.road) removeItem(roads, record.road);
+        for (const path of record.paths) removeItem(paths, path);
+        for (const path of record.pedestrianPaths) removeItem(pedestrianPaths, path);
+        featureRegistry.delete(id);
+      }
+      tiles.delete(tile.key);
+    }
+    function trimTiles() {
+      const current = tileAt(player.x, player.z);
+      while (tiles.size > 6) {
+        const candidates = [...tiles.values()].filter(tile => tile.key !== '0,0' && tile.key !== tileKey(current.ix, current.iz));
+        if (!candidates.length) break;
+        candidates.sort((a, b) => Math.hypot(b.ix - current.ix, b.iz - current.iz) - Math.hypot(a.ix - current.ix, a.iz - current.iz));
+        removeTile(candidates[0]);
+      }
+    }
+    let vectorTools = null;
+    const vectorTileCache = new Map();
+    async function fetchTileMetadata() {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 30000);
+      try {
+        const response = await fetch('https://tiles.openfreemap.org/planet', { signal: controller.signal });
+        if (!response.ok) throw new Error(`地圖設定服務回應 ${response.status}`);
+        return await response.json();
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+    async function getVectorTools() {
+      if (!vectorTools) {
+        vectorTools = Promise.all([
+          import('https://esm.sh/@mapbox/vector-tile@1.3.1?bundle'),
+          import('https://esm.sh/pbf@3.2.1?bundle'),
+          fetchTileMetadata()
+        ]).then(([tile, pbf, metadata]) => {
+          if (!metadata.tiles || !metadata.tiles[0]) throw new Error('地圖服務未提供圖磚位址');
+          return { VectorTile: tile.VectorTile, Pbf: pbf.default, url: metadata.tiles[0] };
+        }).catch(error => { vectorTools = null; throw error; });
+      }
+      return vectorTools;
+    }
+    function tileFeatureIntersects(points, bounds) {
+      let minLon = Infinity, minLat = Infinity, maxLon = -Infinity, maxLat = -Infinity;
+      for (const point of points) {
+        minLon = Math.min(minLon, point[0]); maxLon = Math.max(maxLon, point[0]);
+        minLat = Math.min(minLat, point[1]); maxLat = Math.max(maxLat, point[1]);
+      }
+      return maxLon >= bounds.left && minLon <= bounds.right && maxLat >= bounds.bottom && minLat <= bounds.top;
+    }
+    async function getVectorTile(x, y) {
+      const key = `${x},${y}`, z = 14;
+      if (vectorTileCache.has(key)) return vectorTileCache.get(key);
+      const promise = (async () => {
+        const { VectorTile, Pbf, url } = await getVectorTools();
+        const tileUrl = url.replace('{z}', z).replace('{x}', x).replace('{y}', y);
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 30000);
+        try {
+          const response = await fetch(tileUrl, { signal: controller.signal });
+          if (!response.ok) throw new Error(`地圖圖磚服務回應 ${response.status}`);
+          const tile = new VectorTile(new Pbf(await response.arrayBuffer()));
+          const features = [];
+          for (const layerName of ['building', 'transportation', 'transportation_name']) {
+            const layer = tile.layers[layerName];
+            if (!layer) continue;
+            for (let i = 0; i < layer.length; i++) {
+              const geometry = layer.feature(i).toGeoJSON(x, y, z);
+              const p = geometry.properties;
+              if (p.brunnel === 'tunnel' || p.layer < 0 || p.subclass === 'steps' || p.render_min_height > 3) continue;
+              if (layerName === 'building') {
+                const polygons = geometry.geometry.type === 'Polygon' ? [geometry.geometry.coordinates] :
+                  geometry.geometry.type === 'MultiPolygon' ? geometry.geometry.coordinates : [];
+                polygons.forEach((polygon, part) => {
+                  if (polygon[0] && polygon[0].length >= 4) features.push({ id: `v:${key}:b:${i}:${part}`, points: polygon[0], building: 'yes', height: p.render_height > 0 ? p.render_height : null });
+                });
+              } else {
+                const lines = geometry.geometry.type === 'LineString' ? [geometry.geometry.coordinates] :
+                  geometry.geometry.type === 'MultiLineString' ? geometry.geometry.coordinates : [];
+                const roadClass = p.class === 'minor' ? 'residential' : p.class === 'path' ? 'footway' : p.class;
+                if (!roadTypes.has(roadClass) && roadClass !== 'footway') continue;
+                if (layerName === 'transportation_name' && !p.name) continue;
+                lines.forEach((points, part) => {
+                  if (points.length >= 2) features.push({ id: `v:${key}:${layerName}:${i}:${part}`, points, highway: roadClass, name: p['name:zh-Hant'] || p['name:zh'] || p.name, labelOnly: layerName === 'transportation_name' });
+                });
+              }
+            }
+          }
+          return features;
+        } finally {
+          clearTimeout(timeout);
+        }
+      })().catch(error => { vectorTileCache.delete(key); throw error; });
+      vectorTileCache.set(key, promise);
+      while (vectorTileCache.size > 6) vectorTileCache.delete(vectorTileCache.keys().next().value);
+      return promise;
+    }
+    async function getTileFeatures(tile) {
+      const left = 121.562 + tile.ix * 0.005, right = left + 0.005;
+      const top = 25.0365 - tile.iz * 0.0045, bottom = top - 0.0045;
+      const bounds = { left, right, bottom, top };
+      const base = { left: 121.562, right: 121.567, bottom: 25.032, top: 25.0365 };
+      const n = 2 ** 14;
+      const tileX = lon => Math.floor((lon + 180) / 360 * n);
+      const tileY = lat => Math.floor((1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) / 2 * n);
+      const result = [];
+      for (let x = tileX(left); x <= tileX(right); x++) {
+        for (let y = tileY(top); y <= tileY(bottom); y++) {
+          const features = await getVectorTile(x, y);
+          for (const feature of features) {
+            if (tileFeatureIntersects(feature.points, bounds) && !tileFeatureIntersects(feature.points, base)) result.push(feature);
+          }
+        }
+      }
+      return result;
+    }
+    function populateTile(tile, records) {
+      let carCount = 0, personCount = 0;
+      for (const record of records) {
+        for (const path of record.paths) {
+          if (carCount >= 5) break;
+          const dx = (path.b.x - path.a.x) / path.length, dz = (path.b.z - path.a.z) / path.length;
+          const steps = Math.ceil(path.length / 2);
+          let start = null, previous = null;
+          for (let i = 0; i <= steps; i++) {
+            const point = { x: path.a.x + dx * path.length * i / steps - dz * 1.5, z: path.a.z + dz * path.length * i / steps + dx * 1.5 };
+            const area = tileAt(point.x, point.z);
+            const safe = area.ix === tile.ix && area.iz === tile.iz && clearAt(point.x, point.z, 3.5);
+            if (safe) { if (!start) start = point; previous = point; }
+            if ((!safe || i === steps) && start && previous) {
+              const length = Math.hypot(previous.x - start.x, previous.z - start.z);
+              if (length >= 15) {
+                const car = makeCar({ a: start, b: previous, length }, vehicles.length);
+                car.tileKey = tile.key; tile.cars.push(car); carCount++;
+                updateActor(car, 0, true);
+                break;
+              }
+              start = null; previous = null;
+            }
+          }
+        }
+        for (const path of record.pedestrianPaths) {
+          if (personCount >= 8) break;
+          const x = (path.a.x + path.b.x) / 2, z = (path.a.z + path.b.z) / 2;
+          const area = tileAt(x, z);
+          if (area.ix !== tile.ix || area.iz !== tile.iz || !clearAt(x, z, 1)) continue;
+          const person = makePedestrian(path, pedestrians.length);
+          tile.people.push(person); personCount++;
+          updateActor(person, 0, false);
+        }
+      }
+    }
+    async function processTileQueue() {
+      if (loadingTile || !tileQueue.length) return;
+      loadingTile = true;
+      const tile = tileQueue.shift();
+      mapStatus.hidden = false;
+      mapStatus.textContent = '正在連網載入附近街區…';
+      try {
+        const features = await getTileFeatures(tile);
+        const records = [];
+        for (const feature of features) {
+          const record = addFeature(feature, tile.key);
+          tile.features.add(record.id);
+          records.push(record);
+        }
+        tiles.set(tile.key, tile);
+        populateTile(tile, records);
+        failedTiles.delete(tile.key);
+        trimTiles();
+        rebuildMapRender();
+        rebuildStreetLabels(player.x, player.z);
+        if (failedTiles.size) {
+          mapStatus.textContent = '部分街區載入失敗，按 T 重試。';
+        } else {
+          mapStatus.hidden = true;
+        }
+      } catch (e) {
+        removeTile(tile);
+        rebuildMapRender();
+        failedTiles.set(tile.key, performance.now() + 15000);
+        mapStatus.hidden = false;
+        mapStatus.textContent = `街區載入失敗：${e.message}。按 T 重試。`;
+        console.error('街區載入失敗', e);
+      } finally {
+        queuedTiles.delete(tile.key);
+        loadingTile = false;
+        if (tileQueue.length) processTileQueue();
+      }
+    }
+    function requestTile(ix, iz) {
+      const key = tileKey(ix, iz);
+      if (tiles.has(key) || queuedTiles.has(key) || (failedTiles.get(key) || 0) > performance.now()) return;
+      const tile = { key, ix, iz, features: new Set(), cars: [], people: [] };
+      queuedTiles.add(key);
+      tileQueue.push(tile);
+      processTileQueue();
+    }
+    function ensureWorldTiles() {
+      const current = tileAt(player.x, player.z);
+      const localX = player.x - current.ix * tileWidth, localZ = player.z - current.iz * tileHeight;
+      const xs = [0], zs = [0], margin = 180;
+      if (localX < -tileWidth / 2 + margin) xs.push(-1);
+      if (localX > tileWidth / 2 - margin) xs.push(1);
+      if (localZ < -tileHeight / 2 + margin) zs.push(-1);
+      if (localZ > tileHeight / 2 - margin) zs.push(1);
+      for (const dx of xs) for (const dz of zs) requestTile(current.ix + dx, current.iz + dz);
+    }
+    function checkLoadedPosition(x, z) {
+      if (loadedAt(x, z)) return true;
+      if (performance.now() > nextBlockedNotice) {
+        message('前方街區尚未載入；請稍候，若載入失敗可按 T 重試。', 3);
+        nextBlockedNotice = performance.now() + 3000;
+      }
+      ensureWorldTiles();
+      return false;
+    }
+    const keys = new Set();
+    let active = false, mapOpen = false, transition = null, yaw = Math.atan2(startPath.a.x - startPath.b.x, startPath.a.z - startPath.b.z), pitch = 0, jumpQueued = false, dragging = false, last = performance.now(), elapsed = 0;
+    avatar.rotation.y = yaw;
+    let messageUntil = 0;
+    function message(text, seconds = 2.5) {
+      hint.textContent = text;
+      messageUntil = elapsed + seconds;
+    }
+    function reset() {
+      if (transition) {
+        transition.car.doors[transition.side].rotation.y = 0;
+        transition.car.occupied = false; transition.car.parked = true;
+        transition.car.driver.visible = false; transition.car.dogDriver.visible = false;
+        transition = null;
+      }
+      if (player.vehicle) { player.vehicle.occupied = false; player.vehicle.parked = true; player.vehicle.dogDriver.visible = false; player.vehicle = null; }
+      Object.assign(player, { x: spawn.x, y: 0, z: spawn.z, vx: 0, vy: 0, vz: 0, grounded: true });
+      avatar.visible = true; avatar.scale.setScalar(1);
+      mode.textContent = '徒步探索';
+      message('已回到起點');
+    }
+    function doorLocation(car, side) {
+      const distance = car.model.width / 2 + 1.6;
+      return { x: car.group.position.x + Math.cos(car.heading) * distance * side, z: car.group.position.z - Math.sin(car.heading) * distance * side };
+    }
+    function clearWalkingPath(a, b) {
+      const steps = Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 0.5);
+      for (let i = 0; i <= steps; i++) {
+        const t = steps ? i / steps : 0;
+        const x = a.x + (b.x - a.x) * t, z = a.z + (b.z - a.z) * t;
+        if (!loadedAt(x, z) || !clearAt(x, z, 0.5)) return false;
+      }
+      return true;
+    }
+    function toggleVehicle() {
+      if (transition) return;
+      if (player.vehicle) {
+        const car = player.vehicle;
+        const side = [-1, 1].find(s => { const p = doorLocation(car, s); return loadedAt(p.x, p.z) && clearAt(p.x, p.z, 0.6); });
+        if (!side) { message('車輛兩側空間不足，請移動車輛後再下車'); return; }
+        car.driveSpeed = 0;
+        transition = { kind: 'exit', car, side, t: 0, end: doorLocation(car, side) };
+        keys.clear(); jumpQueued = false;
+        message('正在下車…');
+        return;
+      }
+      let nearest = null, distance = 5;
+      for (const car of vehicles) {
+        const d = Math.hypot(car.group.position.x - player.x, car.group.position.z - player.z);
+        if (d < distance) { distance = d; nearest = car; }
+      }
+      if (!nearest || player.y > 2 || !player.grounded) { message('落地並靠近街上的車輛後按 F 搶車'); return; }
+      const sides = [-1, 1].map(side => ({ side, end: doorLocation(nearest, side) }))
+        .sort((a, b) => Math.hypot(a.end.x - player.x, a.end.z - player.z) - Math.hypot(b.end.x - player.x, b.end.z - player.z));
+      const door = sides.find(option => clearWalkingPath(player, option.end));
+      if (!door) { message('車門附近沒有可通行的空間'); return; }
+      nearest.occupied = true;
+      nearest.driveSpeed = 0;
+      transition = { kind: 'enter', car: nearest, side: door.side, t: 0, start: { x: player.x, z: player.z }, end: door.end };
+      keys.clear(); jumpQueued = false;
+      message(`正在上車 · ${nearest.model.name}`);
+    }
+    function updateTransition(dt) {
+      const animation = transition, car = animation.car;
+      animation.t += dt;
+      const t = animation.t;
+      const door = car.doors[animation.side];
+      const start = animation.kind === 'enter' ? animation.start : { x: car.group.position.x, z: car.group.position.z };
+      const end = animation.end;
+      if (animation.kind === 'enter') {
+        const walk = Math.min(t / 0.65, 1);
+        const sit = Math.max(0, Math.min(1, (t - 1.0) / 0.45));
+        player.x = start.x + (end.x - start.x) * walk + (car.group.position.x - end.x) * sit;
+        player.z = start.z + (end.z - start.z) * walk + (car.group.position.z - end.z) * sit;
+        player.y = 0.5 * sit;
+        avatar.scale.setScalar(1 - sit * 0.55);
+        avatar.visible = sit < 1;
+        door.rotation.y = animation.side * (t < 0.7 ? 0 : t < 1 ? (t - 0.7) / 0.3 : t < 1.5 ? 1 : Math.max(0, 1 - (t - 1.5) / 0.35));
+        if (t >= 0.9) car.driver.visible = false;
+        if (t >= 1.45) car.dogDriver.visible = true;
+        if (t >= 1.85) {
+          door.rotation.y = 0; player.vehicle = car; player.x = car.group.position.x; player.z = car.group.position.z; player.y = 0;
+          avatar.visible = false; avatar.scale.setScalar(1); transition = null;
+          mode.textContent = `駕車中 · ${car.model.name}`;
+          message('W/S 加速倒車 · A/D 轉向 · F 下車');
+        }
+      } else {
+        const leave = Math.max(0, Math.min(1, (t - 0.35) / 0.5));
+        player.x = start.x + (end.x - start.x) * leave;
+        player.z = start.z + (end.z - start.z) * leave;
+        player.y = 0.5 * (1 - leave);
+        avatar.visible = t >= 0.35;
+        avatar.scale.setScalar(0.45 + leave * 0.55);
+        door.rotation.y = animation.side * (t < 0.35 ? t / 0.35 : t < 0.9 ? 1 : Math.max(0, 1 - (t - 0.9) / 0.35));
+        if (t >= 0.35) car.dogDriver.visible = false;
+        if (t >= 1.25) {
+          door.rotation.y = 0; car.occupied = false; car.parked = true; player.vehicle = null;
+          player.x = end.x; player.z = end.z; player.y = 0; player.vy = 0; player.grounded = true;
+          avatar.visible = true; avatar.scale.setScalar(1); transition = null;
+          mode.textContent = '徒步探索'; message('已下車');
+        }
+      }
+      avatar.position.set(player.x, player.y, player.z);
+      const moving = animation.kind === 'enter' && t < 0.65;
+      const stride = moving ? Math.sin(t * 15) * 0.65 : 0;
+      leftLeg.rotation.x = stride; rightLeg.rotation.x = -stride;
+      leftArm.rotation.x = -stride * 0.75; rightArm.rotation.x = stride * 0.75;
+      if (moving) avatar.rotation.y = Math.atan2(start.x - end.x, start.z - end.z);
+    }
+    function setMapOpen(open) {
+      mapOpen = open;
+      worldMap.hidden = !open;
+      keys.clear();
+      jumpQueued = false;
+      dragging = false;
+      if (open) {
+        if (document.pointerLockElement === renderer.domElement) document.exitPointerLock();
+        drawWorldMap();
+        document.getElementById('close-map').focus();
+      }
+    }
+    function lockPointer() {
+      try {
+        const result = renderer.domElement.requestPointerLock();
+        if (result && typeof result.catch === 'function') result.catch(() => message('無法鎖定滑鼠，請按住滑鼠左鍵拖曳來旋轉視角', 6));
+      } catch (e) {
+        message('無法鎖定滑鼠，請按住滑鼠左鍵拖曳來旋轉視角', 6);
+      }
+    }
+    document.getElementById('start').addEventListener('click', () => {
+      active = true;
+      overlay.classList.add('hidden');
+      lockPointer();
+      message('靠近牆面跳躍，可連續牆跳登上屋頂', 7);
+    });
+    document.getElementById('close-map').addEventListener('click', () => setMapOpen(false));
+    renderer.domElement.addEventListener('mousedown', () => { if (!mapOpen) dragging = true; });
+    document.addEventListener('mouseup', () => { dragging = false; });
+    renderer.domElement.addEventListener('click', () => { if (active && document.pointerLockElement !== renderer.domElement) lockPointer(); });
+    document.addEventListener('mousemove', e => {
+      if (mapOpen || (document.pointerLockElement !== renderer.domElement && !dragging)) return;
+      yaw -= e.movementX * 0.0025;
+      pitch = Math.max(-1.0, Math.min(1.15, pitch - e.movementY * 0.0025));
+    });
+    document.addEventListener('keydown', e => {
+      if (!active) return;
+      if (!e.repeat && (e.code === 'KeyM' || (mapOpen && e.code === 'Escape'))) {
+        e.preventDefault();
+        setMapOpen(!mapOpen);
+        return;
+      }
+      if (mapOpen) return;
+      if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
+      if (transition) {
+        if (!e.repeat && e.code === 'KeyR') reset();
+        return;
+      }
+      if (!e.repeat) {
+        if (e.code === 'Space') jumpQueued = true;
+        if (e.code === 'KeyF') toggleVehicle();
+        if (e.code === 'KeyR') reset();
+        if (e.code === 'KeyT') {
+          const retry = [...failedTiles.keys()];
+          failedTiles.clear();
+          for (const key of retry) { const [ix, iz] = key.split(',').map(Number); requestTile(ix, iz); }
+          ensureWorldTiles();
+        }
+      }
+      keys.add(e.code);
+    });
+    document.addEventListener('keyup', e => keys.delete(e.code));
+    window.addEventListener('blur', () => keys.clear());
+    window.addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+    function updateActor(actor, dt, isCar) {
+      if (actor.occupied || actor.parked) return;
+      const p = actor.path;
+      let next = actor.progress + actor.dir * actor.speed * dt / p.length;
+      if (next >= 1) { next = 1; actor.dir = -1; }
+      if (next <= 0) { next = 0; actor.dir = 1; }
+      const dx = (p.b.x - p.a.x) / p.length, dz = (p.b.z - p.a.z) / p.length;
+      const offset = isCar ? 0 : p.offset;
+      const x = p.a.x + (p.b.x - p.a.x) * next - dz * offset;
+      const z = p.a.z + (p.b.z - p.a.z) * next + dx * offset;
+      if (isCar && !clearAt(x, z, 2.45)) {
+        actor.dir *= -1;
+        return;
+      }
+      actor.progress = next;
+      actor.group.position.set(x, 0, z);
+      actor.heading = Math.atan2(-dx * actor.dir, -dz * actor.dir);
+      actor.group.rotation.y = actor.heading;
+      if (isCar) for (const wheel of actor.wheels) wheel.rotation.x -= actor.speed * dt / 0.36;
+    }
+    function updatePlayer(dt) {
+      if (player.vehicle) {
+        const car = player.vehicle;
+        const throttle = (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0);
+        car.driveSpeed += throttle * 12 * dt;
+        car.driveSpeed *= Math.exp(-1.0 * dt);
+        car.driveSpeed = Math.max(-8, Math.min(19, car.driveSpeed));
+        const steer = (keys.has('KeyA') ? 1 : 0) - (keys.has('KeyD') ? 1 : 0);
+        car.heading += steer * Math.min(1, Math.abs(car.driveSpeed) / 4) * Math.sign(car.driveSpeed) * 1.7 * dt;
+        const oldX = car.group.position.x, oldZ = car.group.position.z;
+        car.group.position.x -= Math.sin(car.heading) * car.driveSpeed * dt;
+        car.group.position.z -= Math.cos(car.heading) * car.driveSpeed * dt;
+        if (!checkLoadedPosition(car.group.position.x, car.group.position.z) || !clearAt(car.group.position.x, car.group.position.z, 2.45)) {
+          car.group.position.x = oldX; car.group.position.z = oldZ; car.driveSpeed = 0;
+        }
+        car.group.rotation.y = car.heading;
+        for (const wheel of car.wheels) wheel.rotation.x -= car.driveSpeed * dt / 0.36;
+        player.x = car.group.position.x; player.z = car.group.position.z; player.y = 0;
+        jumpQueued = false;
+        return;
+      }
+      const forward = (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0);
+      const side = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
+      const amount = Math.hypot(forward, side) || 1;
+      const speed = keys.has('ShiftLeft') || keys.has('ShiftRight') ? 9 : 5.5;
+      const dx = (-Math.sin(yaw) * forward + Math.cos(yaw) * side) / amount;
+      const dz = (-Math.cos(yaw) * forward - Math.sin(yaw) * side) / amount;
+      const control = 1 - Math.exp(-(player.grounded ? 15 : 5) * dt);
+      player.vx += (dx * speed - player.vx) * control;
+      player.vz += (dz * speed - player.vz) * control;
+      if (jumpQueued) {
+        if (player.grounded) { player.vy = 11; player.grounded = false; }
+        else if (player.wall) {
+          player.vy = 12;
+          player.vx = player.wall.nx * 5;
+          player.vz = player.wall.nz * 5;
+          message('牆跳！持續朝牆移動並再次按空白鍵', 2);
+        }
+        jumpQueued = false;
+      }
+      const oldY = player.y;
+      const oldX = player.x, oldZ = player.z;
+      player.x += player.vx * dt; player.z += player.vz * dt;
+      if (!checkLoadedPosition(player.x, player.z)) { player.x = oldX; player.z = oldZ; player.vx = 0; player.vz = 0; }
+      player.wall = resolveBuildings(player, 0.48, player.y);
+      player.vy -= 23 * dt;
+      if (player.wall && player.vy < -3 && !player.grounded) player.vy = -3;
+      player.y += player.vy * dt;
+      player.grounded = false;
+      if (player.vy <= 0) {
+        let floor = 0;
+        for (const building of buildings) {
+          if (oldY >= building.height && player.y <= building.height && polygonContains(player.x, player.z, building.pts)) floor = Math.max(floor, building.height);
+        }
+        if (player.y <= floor) { player.y = floor; player.vy = 0; player.grounded = true; }
+      }
+      if (forward || side) avatar.rotation.y = Math.atan2(-dx, -dz);
+      const walking = player.grounded && (forward || side);
+      const stride = walking ? Math.sin(elapsed * (speed > 6 ? 14 : 9)) * 0.7 : 0;
+      avatar.position.set(player.x, player.y + (walking ? Math.abs(stride) * 0.09 : 0), player.z);
+      leftLeg.rotation.x = stride; rightLeg.rotation.x = -stride;
+      leftArm.rotation.x = -stride * 0.75; rightArm.rotation.x = stride * 0.75;
+      tail.rotation.z = -0.4 + (walking ? Math.sin(elapsed * 12) * 0.25 : 0);
+    }
+    function drawMap() {
+      const c = mapContext, scale = 0.29, center = 95;
+      const px = x => center + (x - player.x) * scale, pz = z => center + (z - player.z) * scale;
+      c.fillStyle = '#294c46'; c.fillRect(0, 0, 190, 190);
+      for (const road of roads) {
+        if (!nearBuilding(player.x, player.z, road, center / scale + road.width)) continue;
+        c.strokeStyle = road.drivable ? '#748e81' : '#55776a';
+        c.lineWidth = Math.max(1, road.width * scale);
+        c.beginPath(); road.pts.forEach((p, i) => i ? c.lineTo(px(p.x), pz(p.z)) : c.moveTo(px(p.x), pz(p.z))); c.stroke();
+      }
+      c.fillStyle = '#a2b3a1';
+      for (const b of buildings) {
+        if (!nearBuilding(player.x, player.z, b, center / scale)) continue;
+        c.beginPath(); b.pts.forEach((p, i) => i ? c.lineTo(px(p.x), pz(p.z)) : c.moveTo(px(p.x), pz(p.z))); c.closePath(); c.fill();
+      }
+      c.fillStyle = '#e9ff79'; c.beginPath(); c.arc(center, center, 4, 0, Math.PI * 2); c.fill();
+    }
+    let nextStreetUpdate = 0;
+    function updateNearbyStreet() {
+      let nearest = null, best = Infinity;
+      for (const road of roads) {
+        if (!road.drivable || !road.name) continue;
+        for (let i = 1; i < road.pts.length; i++) {
+          const a = road.pts[i - 1], b = road.pts[i], dx = b.x - a.x, dz = b.z - a.z;
+          const lengthSquared = dx * dx + dz * dz;
+          if (!lengthSquared) continue;
+          const t = Math.max(0, Math.min(1, ((player.x - a.x) * dx + (player.z - a.z) * dz) / lengthSquared));
+          const distance = Math.hypot(player.x - a.x - t * dx, player.z - a.z - t * dz);
+          if (distance < best) { best = distance; nearest = road.name; }
+        }
+      }
+      roadName.textContent = nearest || '—';
+      document.getElementById('coords').textContent = `${(origin.lat - player.z / 111320).toFixed(4)}° N  /  ${(origin.lon + player.x / 100900).toFixed(4)}° E`;
+    }
+    function drawWorldMap() {
+      const c = worldMapContext, size = worldMapCanvas.width, scale = size / 1200, center = size / 2;
+      const px = x => center + (x - player.x) * scale, pz = z => center + (z - player.z) * scale;
+      c.fillStyle = '#294c46'; c.fillRect(0, 0, size, size);
+      for (const road of roads) {
+        c.strokeStyle = road.drivable ? '#748e81' : '#55776a';
+        c.lineWidth = Math.max(1.5, road.width * scale);
+        c.lineCap = 'round'; c.lineJoin = 'round';
+        c.beginPath(); road.pts.forEach((p, i) => i ? c.lineTo(px(p.x), pz(p.z)) : c.moveTo(px(p.x), pz(p.z))); c.stroke();
+      }
+      c.fillStyle = '#a2b3a1';
+      for (const building of buildings) {
+        c.beginPath(); building.pts.forEach((p, i) => i ? c.lineTo(px(p.x), pz(p.z)) : c.moveTo(px(p.x), pz(p.z))); c.closePath(); c.fill();
+      }
+      const placed = [];
+      c.font = 'bold 17px "Microsoft JhengHei", sans-serif';
+      c.textAlign = 'center'; c.textBaseline = 'middle';
+      for (const street of streetLabels) {
+        const x = px((street.a.x + street.b.x) / 2), z = pz((street.a.z + street.b.z) / 2);
+        if (x < 45 || x > size - 45 || z < 22 || z > size - 22 || placed.some(p => Math.hypot(p.x - x, p.z - z) < 60)) continue;
+        let angle = Math.atan2(street.b.z - street.a.z, street.b.x - street.a.x);
+        if (angle > Math.PI / 2 || angle < -Math.PI / 2) angle += Math.PI;
+        c.save(); c.translate(x, z); c.rotate(angle);
+        c.lineWidth = 4; c.strokeStyle = '#294c46'; c.strokeText(street.name, 0, 0);
+        c.fillStyle = '#f2f4dc'; c.fillText(street.name, 0, 0); c.restore();
+        placed.push({ x, z });
+      }
+      c.fillStyle = '#efb177';
+      for (const car of vehicles) {
+        c.beginPath(); c.arc(px(car.group.position.x), pz(car.group.position.z), 3.5, 0, Math.PI * 2); c.fill();
+      }
+      c.fillStyle = '#e9ff79'; c.strokeStyle = '#193b35'; c.lineWidth = 3;
+      c.beginPath(); c.arc(px(player.x), pz(player.z), 8, 0, Math.PI * 2); c.fill(); c.stroke();
+      c.strokeStyle = '#ffffff88'; c.lineWidth = 2;
+      for (const tile of tiles.values()) c.strokeRect(px(tile.ix * tileWidth - tileWidth / 2), pz(tile.iz * tileHeight - tileHeight / 2), tileWidth * scale, tileHeight * scale);
+    }
+    const cameraRay = new T.Raycaster();
+    function frame(now) {
+      const actualDt = Math.min((now - last) / 1000, 1); last = now;
+      const steps = Math.max(1, Math.ceil(actualDt / 0.05)), dt = actualDt / steps;
+      if (!mapOpen) elapsed += actualDt;
+      if (active && !mapOpen) {
+        for (let i = 0; i < steps; i++) {
+          for (const car of vehicles) updateActor(car, dt, true);
+          for (const person of pedestrians) updateActor(person, dt, false);
+          if (!transition) updatePlayer(dt);
+        }
+        if (transition) updateTransition(actualDt);
+        if (elapsed >= nextTileCheck) { ensureWorldTiles(); nextTileCheck = elapsed + 1; }
+        if (elapsed > messageUntil) hint.textContent = player.vehicle ? 'F 下車 · W/S 加速倒車 · A/D 轉向' : '靠近牆面跳躍，可連續牆跳登上屋頂';
+      } else if (!active) {
+        for (let i = 0; i < steps; i++) {
+          for (const car of vehicles) updateActor(car, dt, true);
+          for (const person of pedestrians) updateActor(person, dt, false);
+        }
+        avatar.position.set(player.x, player.y, player.z);
+      }
+      for (const car of vehicles) car.label.visible = !car.occupied && Math.hypot(car.group.position.x - player.x, car.group.position.z - player.z) < 28;
+      ground.position.x = player.x; ground.position.z = player.z;
+      if (elapsed >= nextStreetUpdate) { updateNearbyStreet(); nextStreetUpdate = elapsed + 0.5; }
+      const target = new T.Vector3(player.x, player.y + (player.vehicle ? 1.6 : 1.5), player.z);
+      const distance = player.vehicle ? 11 : 7;
+      const desired = new T.Vector3(target.x + Math.sin(yaw) * distance, target.y + 2.2, target.z + Math.cos(yaw) * distance);
+      camera.position.lerp(desired, 1 - Math.exp(-7 * actualDt));
+      const cameraOffset = camera.position.clone().sub(target);
+      cameraRay.set(target, cameraOffset.clone().normalize());
+      cameraRay.far = cameraOffset.length();
+      const nearbyMeshes = buildings.filter(b => nearBuilding(target.x, target.z, b, distance + 3)).map(b => b.mesh);
+      const hit = cameraRay.intersectObjects(nearbyMeshes, false)[0];
+      if (hit) camera.position.copy(target).addScaledVector(cameraRay.ray.direction, Math.max(0.25, hit.distance - 0.3));
+      camera.lookAt(target.x, target.y + Math.tan(pitch) * distance, target.z);
+      drawMap();
+      renderer.render(scene, camera);
+      requestAnimationFrame(frame);
+    }
+    camera.position.set(spawn.x, 5, spawn.z + 8);
+    requestAnimationFrame(frame);
+  } catch (e) {
+    error.hidden = false;
+    error.textContent = `無法啟動遊戲：${e.message}`;
+    console.error(e);
+  }
+})();
