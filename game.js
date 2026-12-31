@@ -22,13 +22,138 @@
     const worldMap = document.getElementById('world-map');
     const worldMapCanvas = document.getElementById('world-map-canvas');
     const worldMapContext = worldMapCanvas.getContext('2d');
+    function canvasTexture(width, height, paint) {
+      const canvas = document.createElement('canvas');
+      canvas.width = width; canvas.height = height;
+      paint(canvas.getContext('2d'), width, height);
+      const texture = new T.CanvasTexture(canvas);
+      texture.colorSpace = T.SRGBColorSpace;
+      return texture;
+    }
+    function repeatingTexture(width, height, paint) {
+      const texture = canvasTexture(width, height, paint);
+      texture.wrapS = texture.wrapT = T.RepeatWrapping;
+      return texture;
+    }
+    function seededRandom(seed) {
+      return () => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return seed / 4294967296;
+      };
+    }
+    const skyTexture = canvasTexture(1024, 512, (c, width, height) => {
+      const sky = c.createLinearGradient(0, 0, 0, height);
+      sky.addColorStop(0, '#83afd0'); sky.addColorStop(0.48, '#d7e3e5'); sky.addColorStop(1, '#e2e4df');
+      c.fillStyle = sky; c.fillRect(0, 0, width, height);
+      const random = seededRandom(2026);
+      for (let i = 0; i < 42; i++) {
+        const x = random() * width, y = 90 + random() * 135, radius = 30 + random() * 70;
+        const cloud = c.createRadialGradient(x, y, 0, x, y, radius);
+        cloud.addColorStop(0, 'rgba(255,255,255,0.18)'); cloud.addColorStop(1, 'rgba(255,255,255,0)');
+        c.fillStyle = cloud;
+        c.save(); c.translate(x, y); c.scale(1.8, 0.38); c.translate(-x, -y);
+        c.fillRect(x - radius, y - radius, radius * 2, radius * 2); c.restore();
+      }
+    });
+    skyTexture.mapping = T.EquirectangularReflectionMapping;
+    const facadeTexture = repeatingTexture(256, 256, (c, width, height) => {
+      c.fillStyle = '#d6d5ce'; c.fillRect(0, 0, width, height);
+      for (let row = 0; row < 4; row++) for (let col = 0; col < 4; col++) {
+        const x = col * 64 + 12, y = row * 64 + 12;
+        c.fillStyle = '#a8aaa4'; c.fillRect(x - 3, y - 3, 46, 42);
+        c.fillStyle = (row + col) % 3 === 0 ? '#758f98' : '#627e88'; c.fillRect(x, y, 40, 36);
+        c.fillStyle = 'rgba(220,237,239,0.27)'; c.fillRect(x + 2, y + 2, 36, 5);
+        c.fillStyle = '#9baba9'; c.fillRect(x + 19, y, 2, 36);
+        c.fillStyle = '#e3e1d9'; c.fillRect(x - 4, y + 38, 48, 4);
+      }
+    });
+    const glassFacadeTexture = repeatingTexture(256, 256, (c, width, height) => {
+      c.fillStyle = '#b3c5c6'; c.fillRect(0, 0, width, height);
+      for (let row = 0; row < 4; row++) for (let col = 0; col < 4; col++) {
+        const x = col * 64 + 9, y = row * 64 + 10;
+        c.fillStyle = (row + col) % 3 === 0 ? '#92afb4' : '#76989f'; c.fillRect(x, y, 48, 47);
+        c.fillStyle = 'rgba(230,245,245,0.27)'; c.fillRect(x + 2, y + 2, 44, 5);
+        c.fillStyle = '#a4b9b9'; c.fillRect(x + 23, y, 2, 47);
+        c.fillStyle = '#d1dddd'; c.fillRect(x - 2, y + 48, 52, 4);
+      }
+    });
+    const apartmentTexture = repeatingTexture(256, 256, (c, width, height) => {
+      c.fillStyle = '#d4cfc5'; c.fillRect(0, 0, width, height);
+      for (let row = 0; row < 4; row++) for (let col = 0; col < 4; col++) {
+        const x = col * 64 + 12, y = row * 64 + 12;
+        c.fillStyle = '#859398'; c.fillRect(x, y, 40, 31);
+        c.fillStyle = '#bdc5c1'; c.fillRect(x + 18, y, 3, 31);
+        c.fillStyle = '#b7b2a8'; c.fillRect(x - 5, y + 35, 50, 7);
+        c.fillStyle = '#eee9de'; c.fillRect(x - 5, y + 35, 50, 2);
+      }
+    });
+    const asphaltTexture = repeatingTexture(128, 128, (c, width, height) => {
+      c.fillStyle = '#858989'; c.fillRect(0, 0, width, height);
+      const random = seededRandom(91);
+      for (let i = 0; i < 2200; i++) {
+        const shade = Math.floor(105 + random() * 65);
+        c.fillStyle = `rgba(${shade},${shade},${shade},0.22)`;
+        c.fillRect(random() * width, random() * height, 1 + random() * 2, 1 + random() * 2);
+      }
+    });
+    const pavementTexture = repeatingTexture(128, 128, (c, width, height) => {
+      c.fillStyle = '#c1c2b9'; c.fillRect(0, 0, width, height);
+      const random = seededRandom(73);
+      for (let i = 0; i < 1400; i++) {
+        const shade = Math.floor(140 + random() * 65);
+        c.fillStyle = `rgba(${shade},${shade},${shade},0.18)`;
+        c.fillRect(random() * width, random() * height, 2, 2);
+      }
+      c.strokeStyle = 'rgba(100,105,100,0.25)'; c.lineWidth = 1;
+      c.strokeRect(0.5, 0.5, 127, 127);
+      c.beginPath(); c.moveTo(64, 0); c.lineTo(64, 128); c.moveTo(0, 64); c.lineTo(128, 64); c.stroke();
+    });
+    const dashTexture = repeatingTexture(16, 128, (c, width) => {
+      c.fillStyle = '#f0e9ce'; c.fillRect(0, 0, width, 64);
+    });
+    const crossingTexture = repeatingTexture(128, 16, (c, width, height) => {
+      c.fillStyle = '#f2eee2';
+      for (let x = 0; x < width; x += 32) c.fillRect(x, 0, 18, height);
+    });
+    const towerTexture = repeatingTexture(256, 256, (c, width, height) => {
+      c.fillStyle = '#72979c'; c.fillRect(0, 0, width, height);
+      for (let y = 0; y < height; y += 32) for (let x = 0; x < width; x += 32) {
+        c.fillStyle = (x + y) % 96 === 0 ? '#8bb0b3' : '#688d95';
+        c.fillRect(x + 2, y + 2, 28, 27);
+        c.fillStyle = 'rgba(230,245,240,0.2)'; c.fillRect(x + 3, y + 3, 26, 3);
+      }
+    });
+    const plushTexture = repeatingTexture(128, 128, (c, width, height) => {
+      c.fillStyle = '#f6f1e9'; c.fillRect(0, 0, width, height);
+      const random = seededRandom(12);
+      for (let i = 0; i < 1800; i++) {
+        c.fillStyle = random() > 0.5 ? 'rgba(255,255,255,0.2)' : 'rgba(125,100,80,0.08)';
+        c.fillRect(random() * width, random() * height, 1, 2);
+      }
+    });
+    const shadowTexture = canvasTexture(128, 128, c => {
+      const gradient = c.createRadialGradient(64, 64, 4, 64, 64, 64);
+      gradient.addColorStop(0, 'rgba(20,25,25,0.55)'); gradient.addColorStop(1, 'rgba(20,25,25,0)');
+      c.fillStyle = gradient; c.fillRect(0, 0, 128, 128);
+    });
+    const shadowGeometry = new T.PlaneGeometry(1, 1);
+    const shadowMaterial = new T.MeshBasicMaterial({ map: shadowTexture, transparent: true, depthWrite: false });
+    function addGroundShadow(parent, width, length, material = shadowMaterial) {
+      const shadow = new T.Mesh(shadowGeometry, material);
+      shadow.rotation.x = -Math.PI / 2;
+      shadow.position.y = 0.045;
+      shadow.scale.set(width, length, 1);
+      parent.add(shadow);
+      return shadow;
+    }
     const renderer = new T.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     renderer.setSize(innerWidth, innerHeight);
-    renderer.setClearColor(0xa6c9c8);
+    renderer.setClearColor(0xd7e3e5);
     root.appendChild(renderer.domElement);
     const scene = new T.Scene();
-    scene.fog = new T.Fog(0xa6c9c8, 320, 900);
+    scene.background = skyTexture;
+    scene.fog = new T.Fog(0xd7e3e5, 400, 1100);
     const camera = new T.PerspectiveCamera(54, innerWidth / innerHeight, 0.1, 1500);
     function resizeCamera() {
       camera.fov = isTouch() && innerWidth > innerHeight ? 90 : 54;
@@ -37,11 +162,12 @@
       renderer.setSize(innerWidth, innerHeight);
     }
     resizeCamera();
-    scene.add(new T.HemisphereLight(0xeaf9f5, 0x607a67, 2.0));
-    const sun = new T.DirectionalLight(0xffedc9, 2.0);
+    scene.add(new T.HemisphereLight(0xeaf4ff, 0x777c70, 1.15));
+    const sun = new T.DirectionalLight(0xffedd6, 1.45);
     sun.position.set(-80, 180, 90);
     scene.add(sun);
-    const ground = new T.Mesh(new T.PlaneGeometry(2000, 2000), new T.MeshLambertMaterial({ color: 0x9cae92 }));
+    pavementTexture.repeat.set(250, 250);
+    const ground = new T.Mesh(new T.PlaneGeometry(2000, 2000), new T.MeshLambertMaterial({ color: 0xd4d3c9, map: pavementTexture }));
     ground.rotation.x = -Math.PI / 2;
     ground.position.y = -0.07;
     scene.add(ground);
@@ -53,12 +179,14 @@
     const paths = [];
     const pedestrianPaths = [];
     const featureRegistry = new Map();
-    const colors = [0x9eb7b4, 0xb9c2b5, 0xc2bdb0, 0x9badaa, 0xb4c5bf, 0xc7c5b6];
-    const buildingMaterials = colors.map(color => new T.MeshLambertMaterial({ color }));
-    const edgeMaterial = new T.LineBasicMaterial({ color: 0x708c86, transparent: true, opacity: 0.35 });
-    const roadMaterial = new T.MeshLambertMaterial({ color: 0x6d7f79 });
-    const pathMaterial = new T.MeshLambertMaterial({ color: 0xb8bfa9 });
-    const lineMaterial = new T.MeshBasicMaterial({ color: 0xd5d9bb });
+    const colors = [0xcbd6d6, 0xe2ddd1, 0xd5d3ca, 0xc1cfce, 0xd2d8d1, 0xe0dcd2];
+    const facadeTextures = [facadeTexture, glassFacadeTexture, apartmentTexture];
+    const buildingMaterials = colors.map((color, i) => new T.MeshLambertMaterial({ color, map: facadeTextures[i % facadeTextures.length] }));
+    const edgeMaterial = new T.LineBasicMaterial({ color: 0x747e7d, transparent: true, opacity: 0.22 });
+    const roadMaterial = new T.MeshLambertMaterial({ color: 0xb6b8b7, map: asphaltTexture });
+    const pathMaterial = new T.MeshLambertMaterial({ color: 0xc9cbc5 });
+    const lineMaterial = new T.MeshBasicMaterial({ color: 0xffffff, map: dashTexture, alphaTest: 0.5 });
+    const crossingMaterial = new T.MeshBasicMaterial({ color: 0xffffff, map: crossingTexture, alphaTest: 0.5 });
     const roadTypes = new Set(['motorway', 'motorway_link', 'trunk', 'trunk_link', 'primary', 'primary_link', 'secondary', 'secondary_link', 'tertiary', 'tertiary_link', 'residential', 'unclassified', 'living_street', 'service']);
     const geometryBox = new T.BoxGeometry(1, 1, 1);
     function box(parent, width, height, depth, x, y, z, color) {
@@ -68,10 +196,33 @@
       parent.add(mesh);
       return mesh;
     }
+    function scaleUVs(geometry, u, v) {
+      const uv = geometry.getAttribute('uv');
+      for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * u, uv.getY(i) * v);
+      uv.needsUpdate = true;
+    }
+    function mapBuildingUVs(geometry) {
+      const positions = geometry.getAttribute('position'), normals = geometry.getAttribute('normal');
+      const uv = new Float32Array(positions.count * 2);
+      for (let i = 0; i < positions.count; i++) {
+        const nx = normals.getX(i), ny = normals.getY(i), nz = normals.getZ(i);
+        if (Math.abs(ny) > 0.9) {
+          uv[i * 2] = 0.02; uv[i * 2 + 1] = 0.02;
+        } else {
+          uv[i * 2] = (positions.getX(i) * nz - positions.getZ(i) * nx) / 16;
+          uv[i * 2 + 1] = positions.getY(i) / 12;
+        }
+      }
+      geometry.setAttribute('uv', new T.BufferAttribute(uv, 2));
+    }
     function roadSegment(a, b, width, material, y, parent = scene) {
       const dx = b.x - a.x, dz = b.z - a.z, length = Math.hypot(dx, dz);
       if (length < 0.5) return;
-      const road = new T.Mesh(new T.PlaneGeometry(width, length), material);
+      const geometry = new T.PlaneGeometry(width, length);
+      if (material === roadMaterial) scaleUVs(geometry, width / 8, length / 8);
+      if (material === lineMaterial) scaleUVs(geometry, 1, length / 8);
+      if (material === crossingMaterial) scaleUVs(geometry, width / 4, 1);
+      const road = new T.Mesh(geometry, material);
       road.rotation.x = -Math.PI / 2;
       road.rotation.z = Math.atan2(dx, dz);
       road.position.set((a.x + b.x) / 2, y, (a.z + b.z) / 2);
@@ -94,6 +245,7 @@
         shape.closePath();
         const geometry = new T.ExtrudeGeometry(shape, { depth: height, bevelEnabled: false });
         geometry.rotateX(-Math.PI / 2);
+        mapBuildingUVs(geometry);
         const mesh = new T.Mesh(geometry, buildingMaterials[buildings.length % buildingMaterials.length]);
         group.add(mesh);
         const edges = new T.LineSegments(new T.EdgesGeometry(geometry, 35), edgeMaterial);
@@ -135,12 +287,46 @@
     if (!paths.length || !buildings.length) throw new Error('地圖資料不完整，無法開始遊戲。');
     const mapRender = new T.Group();
     scene.add(mapRender);
+    function createCrossings() {
+      const junctions = new Map(), crossings = new T.Group();
+      for (const record of featureRegistry.values()) {
+        const road = record.road;
+        if (!road || !road.drivable || road.labelOnly) continue;
+        for (let i = 0; i < road.pts.length; i++) {
+          const point = road.pts[i], key = `${Math.round(point.x * 10)},${Math.round(point.z * 10)}`;
+          let junction = junctions.get(key);
+          if (!junction) { junction = { point, directions: [], names: new Set() }; junctions.set(key, junction); }
+          if (road.name) junction.names.add(road.name);
+          for (const neighbor of [road.pts[i - 1], road.pts[i + 1]]) {
+            if (!neighbor) continue;
+            const dx = neighbor.x - point.x, dz = neighbor.z - point.z, length = Math.hypot(dx, dz);
+            if (length < 10) continue;
+            const dir = { x: dx / length, z: dz / length, length, width: road.width };
+            const existing = junction.directions.find(d => d.x * dir.x + d.z * dir.z > 0.97);
+            if (!existing) junction.directions.push(dir);
+            else if (length > existing.length) Object.assign(existing, dir);
+          }
+        }
+      }
+      for (const junction of junctions.values()) {
+        if (junction.directions.length < 3 || (junction.names.size < 2 && junction.directions.length < 4)) continue;
+        for (const dir of junction.directions) {
+          const offset = Math.max(7, dir.width / 2 + 3);
+          if (dir.length < offset + 2) continue;
+          const x = junction.point.x + dir.x * offset, z = junction.point.z + dir.z * offset;
+          if (!clearAt(x, z, 0.5)) continue;
+          roadSegment({ x: x - dir.x * 1.5, z: z - dir.z * 1.5 }, { x: x + dir.x * 1.5, z: z + dir.z * 1.5 }, dir.width * 0.8, crossingMaterial, 0.04, crossings);
+        }
+      }
+      return crossings;
+    }
     function rebuildMapRender() {
       for (const object of mapRender.children) object.geometry.dispose();
       mapRender.clear();
       const batches = new Map();
-      for (const record of featureRegistry.values()) {
-        for (const object of record.group.children) {
+      const crossings = createCrossings();
+      for (const group of [...Array.from(featureRegistry.values(), record => record.group), crossings]) {
+        for (const object of group.children) {
           let list = batches.get(object.material);
           if (!list) { list = []; batches.set(object.material, list); }
           object.updateMatrix();
@@ -153,22 +339,26 @@
           list.push({ geometry, line: object.isLineSegments });
         }
       }
+      for (const object of crossings.children) object.geometry.dispose();
       for (const [material, list] of batches) {
         let length = 0;
         for (const item of list) length += item.geometry.getAttribute('position').count * 3;
         const positions = new Float32Array(length);
         const normals = list[0].line ? null : new Float32Array(length);
+        const uvs = material.map ? new Float32Array(length / 3 * 2) : null;
         let offset = 0;
         for (const item of list) {
           const position = item.geometry.getAttribute('position');
           positions.set(position.array, offset);
           if (normals) normals.set(item.geometry.getAttribute('normal').array, offset);
+          if (uvs) uvs.set(item.geometry.getAttribute('uv').array, offset / 3 * 2);
           offset += position.count * 3;
           item.geometry.dispose();
         }
         const geometry = new T.BufferGeometry();
         geometry.setAttribute('position', new T.BufferAttribute(positions, 3));
         if (normals) geometry.setAttribute('normal', new T.BufferAttribute(normals, 3));
+        if (uvs) geometry.setAttribute('uv', new T.BufferAttribute(uvs, 2));
         mapRender.add(list[0].line ? new T.LineSegments(geometry, material) : new T.Mesh(geometry, material));
       }
     }
@@ -178,16 +368,22 @@
     function addTaipei101() {
       const tower = new T.Group();
       tower.position.set(taipei101.x, 0, taipei101.z);
-      const glass = new T.MeshLambertMaterial({ color: 0x638d8e });
+      const glass = new T.MeshPhongMaterial({ color: 0xb3d1d1, map: towerTexture, specular: 0x6a9296, shininess: 45, emissive: 0x253d3e });
       const trim = new T.MeshLambertMaterial({ color: 0xadc3b1 });
-      const core = new T.Mesh(new T.BoxGeometry(28, 365, 28), glass);
+      const coreGeometry = new T.BoxGeometry(28, 365, 28);
+      scaleUVs(coreGeometry, 2, 30);
+      const core = new T.Mesh(coreGeometry, glass);
       core.position.y = 18 + 365 / 2;
       tower.add(core);
-      const base = new T.Mesh(new T.CylinderGeometry(24, 21, 42, 4), glass);
+      const baseGeometry = new T.CylinderGeometry(24, 21, 42, 4);
+      scaleUVs(baseGeometry, 4, 3.5);
+      const base = new T.Mesh(baseGeometry, glass);
       base.rotation.y = Math.PI / 4; base.position.y = 39;
       tower.add(base);
       for (let i = 0; i < 8; i++) {
-        const tier = new T.Mesh(new T.CylinderGeometry(28, 21, 38, 4), glass);
+        const tierGeometry = new T.CylinderGeometry(28, 21, 38, 4);
+        scaleUVs(tierGeometry, 4, 3);
+        const tier = new T.Mesh(tierGeometry, glass);
         tier.rotation.y = Math.PI / 4; tier.position.y = 79 + i * 38;
         tower.add(tier);
         const band = new T.Mesh(new T.BoxGeometry(40, 2, 40), trim);
@@ -336,7 +532,7 @@
     const avatar = new T.Group();
     const plushGeometry = new T.SphereGeometry(1, 16, 12);
     function plush(x, y, z, sx, sy, sz, color, angle = 0) {
-      const mesh = new T.Mesh(plushGeometry, new T.MeshLambertMaterial({ color }));
+      const mesh = new T.Mesh(plushGeometry, new T.MeshLambertMaterial({ color, map: color === brown || color === cream ? plushTexture : null }));
       mesh.position.set(x, y, z); mesh.scale.set(sx, sy, sz); mesh.rotation.z = angle;
       avatar.add(mesh);
       return mesh;
@@ -372,6 +568,7 @@
     const rightLeg = limb(0.23, 0.58, -0.28, 0.23, 0.32, 0.27);
     const tail = plush(0, 0.65, 0.36, 0.12, 0.24, 0.12, brown, -0.4);
     scene.add(avatar);
+    const avatarShadow = addGroundShadow(scene, 2.4, 1.8, shadowMaterial.clone());
 
     const vehicles = [];
     const carModels = [
@@ -416,6 +613,7 @@
     function makeCar(path, index) {
       const model = carModels[index % carModels.length];
       const group = new T.Group();
+      addGroundShadow(group, model.width * 1.8, model.length * 1.45);
       const bodyY = 0.35 + model.body / 2;
       const cabinY = 0.35 + model.body + model.cabin / 2;
       const top = 0.35 + model.body;
@@ -423,11 +621,11 @@
         [-model.length / 2, 0.35], [model.length / 2, 0.35],
         [model.length / 2, bodyY + 0.04], [model.length * 0.35, top],
         [-model.length * 0.37, top], [-model.length / 2, bodyY + 0.08]
-      ], model.width, new T.MeshLambertMaterial({ color: model.color }));
+      ], model.width, new T.MeshPhongMaterial({ color: model.color, specular: 0x7d8988, shininess: 60 }));
       profileMesh(group, [
         [-model.roof * 0.65, top], [model.roof * 0.65, top],
         [model.roof * 0.36, top + model.cabin], [-model.roof * 0.36, top + model.cabin]
-      ], model.width * 0.84, new T.MeshLambertMaterial({ color: 0x547b81, transparent: true, opacity: 0.6 }));
+      ], model.width * 0.84, new T.MeshPhongMaterial({ color: 0x547b81, specular: 0xa2c4cd, shininess: 80, transparent: true, opacity: 0.7 }));
       const driver = box(group, 0.32, 0.32, 0.32, -0.38, cabinY, -0.35, 0xd3a486);
       const dogDriver = new T.Group();
       const dogHead = new T.Mesh(plushGeometry, new T.MeshLambertMaterial({ color: brown }));
@@ -492,6 +690,7 @@
       }
       if (progress === null) return null;
       const group = new T.Group();
+      addGroundShadow(group, 1.2, 1.2);
       box(group, 0.45, 0.75, 0.3, 0, 1.1, 0, [0x536e68, 0xc88871, 0xf0d4aa, 0x627f93][i % 4]);
       box(group, 0.4, 0.43, 0.4, 0, 1.7, 0, 0xc39277);
       box(group, 0.38, 0.72, 0.28, 0, 0.37, 0, 0x35433e);
@@ -599,14 +798,14 @@
         if (car.occupied) continue;
         scene.remove(car.group);
         car.group.traverse(object => {
-          if (object.isMesh) object.material.dispose();
+          if (object.isMesh && object.material !== shadowMaterial) object.material.dispose();
           if (object.userData.ownedGeometry) object.geometry.dispose();
         });
         removeItem(vehicles, car);
       }
       for (const person of tile.people) {
         scene.remove(person.group);
-        person.group.traverse(object => { if (object.isMesh) object.material.dispose(); });
+        person.group.traverse(object => { if (object.isMesh && object.material !== shadowMaterial) object.material.dispose(); });
         removeItem(pedestrians, person);
       }
       for (const id of tile.features) {
@@ -1314,7 +1513,22 @@
         avatar.position.set(player.x, player.y, player.z);
       }
       for (const car of vehicles) car.label.visible = !car.occupied && Math.hypot(car.group.position.x - player.x, car.group.position.z - player.z) < 28;
+      let shadowFloor = 0;
+      if (avatar.visible && player.y > 0.05) {
+        for (const building of buildings) {
+          if (building.height <= player.y + 0.03 && nearBuilding(player.x, player.z, building, 0) && polygonContains(player.x, player.z, building.pts)) shadowFloor = Math.max(shadowFloor, building.height);
+        }
+        for (const car of vehicles) {
+          const roof = 0.35 + car.model.body + car.model.cabin, p = car.group.position;
+          if (roof <= player.y + 0.03 && carCircleOverlap(car, p.x, p.z, car.heading, player.x, player.z, 0.001)) shadowFloor = Math.max(shadowFloor, roof);
+        }
+      }
+      const shadowHeight = Math.max(0, player.y - shadowFloor);
+      avatarShadow.visible = avatar.visible && shadowHeight < 8;
+      avatarShadow.position.set(player.x, shadowFloor + 0.045, player.z);
+      avatarShadow.material.opacity = Math.max(0, 1 - shadowHeight / 8);
       ground.position.x = player.x; ground.position.z = player.z;
+      pavementTexture.offset.set(player.x / 8, -player.z / 8);
       if (elapsed >= nextStreetUpdate) { updateNearbyStreet(); nextStreetUpdate = elapsed + 0.5; }
       const target = new T.Vector3(player.x, player.y + (player.vehicle ? 1.6 : 1.5), player.z);
       const distance = player.vehicle ? 11 : 7;
