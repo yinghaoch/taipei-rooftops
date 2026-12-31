@@ -8,6 +8,11 @@
     const hint = document.getElementById('hint');
     const mode = document.getElementById('mode');
     const overlay = document.getElementById('overlay');
+    const isTouch = () => document.body.classList.contains('touch-device');
+    if (window.matchMedia('(pointer: coarse)').matches) document.body.classList.add('touch-device');
+    document.addEventListener('pointerdown', e => {
+      if (e.pointerType === 'touch') document.body.classList.add('touch-device');
+    }, true);
     const minimap = document.getElementById('minimap');
     const mapContext = minimap.getContext('2d');
     const roadName = document.getElementById('road-name');
@@ -662,7 +667,7 @@
         rebuildMapRender();
         rebuildStreetLabels(player.x, player.z);
         if (failedTiles.size) {
-          mapStatus.textContent = '部分街區載入失敗，按 T 重試。';
+          mapStatus.textContent = isTouch() ? '部分街區載入失敗，請按「重試」。' : '部分街區載入失敗，按 T 重試。';
         } else {
           mapStatus.hidden = true;
         }
@@ -671,7 +676,7 @@
         rebuildMapRender();
         failedTiles.set(tile.key, performance.now() + 15000);
         mapStatus.hidden = false;
-        mapStatus.textContent = `街區載入失敗：${e.message}。按 T 重試。`;
+        mapStatus.textContent = `街區載入失敗：${e.message}。${isTouch() ? '請按「重試」。' : '按 T 重試。'}`;
         console.error('街區載入失敗', e);
       } finally {
         queuedTiles.delete(tile.key);
@@ -700,21 +705,35 @@
     function checkLoadedPosition(x, z) {
       if (loadedAt(x, z)) return true;
       if (performance.now() > nextBlockedNotice) {
-        message('前方街區尚未載入；請稍候，若載入失敗可按 T 重試。', 3);
+        message(isTouch() ? '前方街區尚未載入；請稍候，若載入失敗可按「重試」。' : '前方街區尚未載入；請稍候，若載入失敗可按 T 重試。', 3);
         nextBlockedNotice = performance.now() + 3000;
       }
       ensureWorldTiles();
       return false;
     }
     const keys = new Set();
+    const joystick = document.getElementById('joystick');
+    const joystickThumb = document.getElementById('joystick-thumb');
+    const runButton = document.getElementById('touch-run');
+    const touch = { x: 0, y: 0, running: false, joystickId: null, lookId: null, runId: null, lookX: 0, lookY: 0 };
     let active = false, mapOpen = false, transition = null, yaw = Math.atan2(startPath.a.x - startPath.b.x, startPath.a.z - startPath.b.z), pitch = 0, jumpQueued = false, dragging = false, last = performance.now(), elapsed = 0;
     avatar.rotation.y = yaw;
     let messageUntil = 0;
+    function clearControls() {
+      keys.clear();
+      jumpQueued = false;
+      dragging = false;
+      touch.x = 0; touch.y = 0; touch.running = false;
+      touch.joystickId = null; touch.lookId = null; touch.runId = null;
+      joystickThumb.style.transform = '';
+      runButton.classList.remove('pressed');
+    }
     function message(text, seconds = 2.5) {
       hint.textContent = text;
       messageUntil = elapsed + seconds;
     }
     function reset() {
+      clearControls();
       if (transition) {
         transition.car.doors[transition.side].rotation.y = 0;
         transition.car.occupied = false; transition.car.parked = true;
@@ -748,7 +767,7 @@
         if (!side) { message('車輛兩側空間不足，請移動車輛後再下車'); return; }
         car.driveSpeed = 0;
         transition = { kind: 'exit', car, side, t: 0, end: doorLocation(car, side) };
-        keys.clear(); jumpQueued = false;
+        clearControls();
         message('正在下車…');
         return;
       }
@@ -757,7 +776,7 @@
         const d = Math.hypot(car.group.position.x - player.x, car.group.position.z - player.z);
         if (d < distance) { distance = d; nearest = car; }
       }
-      if (!nearest || player.y > 2 || !player.grounded) { message('落地並靠近街上的車輛後按 F 搶車'); return; }
+      if (!nearest || player.y > 2 || !player.grounded) { message(isTouch() ? '落地並靠近街上的車輛後按「上／下車」' : '落地並靠近街上的車輛後按 F 搶車'); return; }
       const sides = [-1, 1].map(side => ({ side, end: doorLocation(nearest, side) }))
         .sort((a, b) => Math.hypot(a.end.x - player.x, a.end.z - player.z) - Math.hypot(b.end.x - player.x, b.end.z - player.z));
       const door = sides.find(option => clearWalkingPath(player, option.end));
@@ -765,7 +784,7 @@
       nearest.occupied = true;
       nearest.driveSpeed = 0;
       transition = { kind: 'enter', car: nearest, side: door.side, t: 0, start: { x: player.x, z: player.z }, end: door.end };
-      keys.clear(); jumpQueued = false;
+      clearControls();
       message(`正在上車 · ${nearest.model.name}`);
     }
     function updateTransition(dt) {
@@ -790,7 +809,7 @@
           door.rotation.y = 0; player.vehicle = car; player.x = car.group.position.x; player.z = car.group.position.z; player.y = 0;
           avatar.visible = false; avatar.scale.setScalar(1); transition = null;
           mode.textContent = `駕車中 · ${car.model.name}`;
-          message('W/S 加速倒車 · A/D 轉向 · F 下車');
+          message(isTouch() ? '搖桿加速、倒車與轉向 · 按「上／下車」下車' : 'W/S 加速倒車 · A/D 轉向 · F 下車');
         }
       } else {
         const leave = Math.max(0, Math.min(1, (t - 0.35) / 0.5));
@@ -818,9 +837,7 @@
     function setMapOpen(open) {
       mapOpen = open;
       worldMap.hidden = !open;
-      keys.clear();
-      jumpQueued = false;
-      dragging = false;
+      clearControls();
       if (open) {
         if (document.pointerLockElement === renderer.domElement) document.exitPointerLock();
         drawWorldMap();
@@ -838,18 +855,88 @@
     document.getElementById('start').addEventListener('click', () => {
       active = true;
       overlay.classList.add('hidden');
-      lockPointer();
+      document.body.classList.add('playing');
+      if (!isTouch()) lockPointer();
       message('靠近牆面跳躍，可連續牆跳登上屋頂', 7);
     });
     document.getElementById('close-map').addEventListener('click', () => setMapOpen(false));
     renderer.domElement.addEventListener('mousedown', () => { if (!mapOpen) dragging = true; });
     document.addEventListener('mouseup', () => { dragging = false; });
-    renderer.domElement.addEventListener('click', () => { if (active && document.pointerLockElement !== renderer.domElement) lockPointer(); });
+    renderer.domElement.addEventListener('click', () => { if (active && !isTouch() && document.pointerLockElement !== renderer.domElement) lockPointer(); });
     document.addEventListener('mousemove', e => {
       if (mapOpen || (document.pointerLockElement !== renderer.domElement && !dragging)) return;
       yaw -= e.movementX * 0.0025;
       pitch = Math.max(-1.0, Math.min(1.15, pitch - e.movementY * 0.0025));
     });
+    function updateJoystick(e) {
+      const bounds = joystick.getBoundingClientRect();
+      const radius = bounds.width / 2 - joystickThumb.offsetWidth / 2;
+      const dx = e.clientX - (bounds.left + bounds.width / 2);
+      const dy = e.clientY - (bounds.top + bounds.height / 2);
+      const distance = Math.hypot(dx, dy);
+      const scale = distance > radius ? radius / distance : 1;
+      touch.x = dx * scale / radius;
+      touch.y = dy * scale / radius;
+      joystickThumb.style.transform = `translate(calc(-50% + ${touch.x * radius}px), calc(-50% + ${touch.y * radius}px))`;
+    }
+    joystick.addEventListener('pointerdown', e => {
+      if (!active || mapOpen || transition || touch.joystickId !== null) return;
+      touch.joystickId = e.pointerId;
+      joystick.setPointerCapture(e.pointerId);
+      updateJoystick(e);
+    });
+    joystick.addEventListener('pointermove', e => {
+      if (e.pointerId === touch.joystickId) updateJoystick(e);
+    });
+    function releaseJoystick(e) {
+      if (e.pointerId !== touch.joystickId) return;
+      touch.joystickId = null; touch.x = 0; touch.y = 0;
+      joystickThumb.style.transform = '';
+    }
+    for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) joystick.addEventListener(event, releaseJoystick);
+    renderer.domElement.addEventListener('pointerdown', e => {
+      if (e.pointerType !== 'touch' || !active || mapOpen || touch.lookId !== null) return;
+      touch.lookId = e.pointerId; touch.lookX = e.clientX; touch.lookY = e.clientY;
+      renderer.domElement.setPointerCapture(e.pointerId);
+    });
+    renderer.domElement.addEventListener('pointermove', e => {
+      if (e.pointerId !== touch.lookId) return;
+      yaw -= (e.clientX - touch.lookX) * 0.004;
+      pitch = Math.max(-1.0, Math.min(1.15, pitch - (e.clientY - touch.lookY) * 0.004));
+      touch.lookX = e.clientX; touch.lookY = e.clientY;
+    });
+    function releaseLook(e) {
+      if (e.pointerId === touch.lookId) touch.lookId = null;
+    }
+    for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) renderer.domElement.addEventListener(event, releaseLook);
+    runButton.addEventListener('pointerdown', e => {
+      if (!active || mapOpen || transition || touch.runId !== null) return;
+      touch.runId = e.pointerId; touch.running = true;
+      runButton.classList.add('pressed');
+      runButton.setPointerCapture(e.pointerId);
+    });
+    function releaseRun(e) {
+      if (e.pointerId !== touch.runId) return;
+      touch.runId = null; touch.running = false;
+      runButton.classList.remove('pressed');
+    }
+    for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) runButton.addEventListener(event, releaseRun);
+    function retryTiles() {
+      const retry = [...failedTiles.keys()];
+      failedTiles.clear();
+      for (const key of retry) { const [ix, iz] = key.split(',').map(Number); requestTile(ix, iz); }
+      ensureWorldTiles();
+    }
+    function bindTouchAction(id, action) {
+      const button = document.getElementById(id);
+      button.addEventListener('pointerdown', e => { if (e.button === 0) action(); });
+      button.addEventListener('click', e => { if (e.detail === 0) action(); });
+    }
+    bindTouchAction('touch-jump', () => { if (active && !mapOpen && !transition) jumpQueued = true; });
+    bindTouchAction('touch-car', () => { if (active && !mapOpen && !transition) toggleVehicle(); });
+    bindTouchAction('touch-map', () => { if (active) setMapOpen(true); });
+    bindTouchAction('touch-reset', () => { if (active && !mapOpen) reset(); });
+    bindTouchAction('touch-retry', () => { if (active && !mapOpen && !transition) retryTiles(); });
     document.addEventListener('keydown', e => {
       if (!active) return;
       if (!e.repeat && (e.code === 'KeyM' || (mapOpen && e.code === 'Escape'))) {
@@ -867,17 +954,13 @@
         if (e.code === 'Space') jumpQueued = true;
         if (e.code === 'KeyF') toggleVehicle();
         if (e.code === 'KeyR') reset();
-        if (e.code === 'KeyT') {
-          const retry = [...failedTiles.keys()];
-          failedTiles.clear();
-          for (const key of retry) { const [ix, iz] = key.split(',').map(Number); requestTile(ix, iz); }
-          ensureWorldTiles();
-        }
+        if (e.code === 'KeyT') retryTiles();
       }
       keys.add(e.code);
     });
     document.addEventListener('keyup', e => keys.delete(e.code));
-    window.addEventListener('blur', () => keys.clear());
+    window.addEventListener('blur', clearControls);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) clearControls(); });
     window.addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
     function updateActor(actor, dt, isCar) {
       if (actor.occupied || actor.parked) return;
@@ -902,11 +985,11 @@
     function updatePlayer(dt) {
       if (player.vehicle) {
         const car = player.vehicle;
-        const throttle = (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0);
+        const throttle = Math.max(-1, Math.min(1, (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0) - touch.y));
         car.driveSpeed += throttle * 12 * dt;
         car.driveSpeed *= Math.exp(-1.0 * dt);
         car.driveSpeed = Math.max(-8, Math.min(19, car.driveSpeed));
-        const steer = (keys.has('KeyA') ? 1 : 0) - (keys.has('KeyD') ? 1 : 0);
+        const steer = Math.max(-1, Math.min(1, (keys.has('KeyA') ? 1 : 0) - (keys.has('KeyD') ? 1 : 0) - touch.x));
         car.heading += steer * Math.min(1, Math.abs(car.driveSpeed) / 4) * Math.sign(car.driveSpeed) * 1.7 * dt;
         const oldX = car.group.position.x, oldZ = car.group.position.z;
         car.group.position.x -= Math.sin(car.heading) * car.driveSpeed * dt;
@@ -920,10 +1003,10 @@
         jumpQueued = false;
         return;
       }
-      const forward = (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0);
-      const side = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
-      const amount = Math.hypot(forward, side) || 1;
-      const speed = keys.has('ShiftLeft') || keys.has('ShiftRight') ? 9 : 5.5;
+      const forward = Math.max(-1, Math.min(1, (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0) - touch.y));
+      const side = Math.max(-1, Math.min(1, (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0) + touch.x));
+      const amount = Math.max(1, Math.hypot(forward, side));
+      const speed = keys.has('ShiftLeft') || keys.has('ShiftRight') || touch.running ? 9 : 5.5;
       const dx = (-Math.sin(yaw) * forward + Math.cos(yaw) * side) / amount;
       const dz = (-Math.cos(yaw) * forward - Math.sin(yaw) * side) / amount;
       const control = 1 - Math.exp(-(player.grounded ? 15 : 5) * dt);
@@ -935,7 +1018,7 @@
           player.vy = 12;
           player.vx = player.wall.nx * 5;
           player.vz = player.wall.nz * 5;
-          message('牆跳！持續朝牆移動並再次按空白鍵', 2);
+          message(isTouch() ? '牆跳！持續朝牆移動並再次按「跳躍」' : '牆跳！持續朝牆移動並再次按空白鍵', 2);
         }
         jumpQueued = false;
       }
@@ -1046,7 +1129,7 @@
         }
         if (transition) updateTransition(actualDt);
         if (elapsed >= nextTileCheck) { ensureWorldTiles(); nextTileCheck = elapsed + 1; }
-        if (elapsed > messageUntil) hint.textContent = player.vehicle ? 'F 下車 · W/S 加速倒車 · A/D 轉向' : '靠近牆面跳躍，可連續牆跳登上屋頂';
+        if (elapsed > messageUntil) hint.textContent = player.vehicle ? (isTouch() ? '搖桿駕駛 · 按「上／下車」下車' : 'F 下車 · W/S 加速倒車 · A/D 轉向') : '靠近牆面跳躍，可連續牆跳登上屋頂';
       } else if (!active) {
         for (let i = 0; i < steps; i++) {
           for (const car of vehicles) updateActor(car, dt, true);

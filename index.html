@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>台北自由漫遊 | Taipei Rooftops</title>
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=touch-1">
   <script defer src="three.min.js"></script>
   <script defer src="map-data.js"></script>
-  <script defer src="game.js"></script>
+  <script defer src="game.js?v=touch-1"></script>
 </head>
 <body>
   <div id="game"></div>
@@ -15,10 +15,17 @@
   <div class="side-label">TAIPEI CITY <span>—</span> OPEN WORLD PROTOTYPE</div>
   <div class="hud"><div class="hud-title">探索台北 <span>01</span></div><div id="coords" class="coords">25.034° N &nbsp; / &nbsp; 121.564° E</div><div class="nearby-road">附近道路 <strong id="road-name">—</strong></div><canvas id="minimap" width="190" height="190"></canvas><div class="map-caption"><span><i></i> 你的位置</span><span>N ↑</span></div></div>
   <div class="controls"><div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>移動 / 駕駛</span></div><div><kbd>滑鼠</kbd><span>旋轉鏡頭</span></div><div><kbd>SPACE</kbd><span>跳躍 / 牆跳</span></div><div><kbd>SHIFT</kbd><span>奔跑</span></div><div><kbd>F</kbd><span>搶車 / 下車</span></div><div><kbd>M</kbd><span>大地圖</span></div><div><kbd>R</kbd><span>重置位置</span></div></div>
+  <div class="touch-controls" aria-label="觸控遊戲操作">
+    <div id="joystick" class="joystick" aria-label="移動與駕駛搖桿"><span id="joystick-thumb"></span></div>
+    <div class="touch-actions">
+      <button id="touch-map" type="button">地圖</button><button id="touch-retry" type="button">重試</button><button id="touch-reset" type="button">重置</button>
+      <button id="touch-run" type="button">奔跑</button><button id="touch-jump" type="button">跳躍</button><button id="touch-car" type="button">上／下車</button>
+    </div>
+  </div>
   <div id="hint" class="hint">靠近牆面跳躍，可連續牆跳登上屋頂</div>
   <div id="map-status" class="map-status" role="status" hidden></div>
   <div class="credit"><a href="https://openfreemap.org/" target="_blank" rel="noopener noreferrer">OpenFreeMap</a> · © <a href="https://openmaptiles.org/" target="_blank" rel="noopener noreferrer">OpenMapTiles</a> · 地圖資料 © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap 貢獻者</a> · 建築經遊戲化調整</div>
-  <div id="overlay" class="overlay"><div class="start-card"><div class="eyebrow"><span></span> TAIPEI CITY EXPERIENCE</div><h1>城市，是你的<br><em>遊樂場。</em></h1><p>從信義出發，探索台北街頭。<br>新街區需要連網載入。</p><button id="start">進入台北 <span>↗</span></button><div class="start-foot">WASD 移動 <b>·</b> 滑鼠視角 <b>·</b> 空白鍵跳躍 <b>·</b> F 搶車</div></div><div class="overlay-bottom">TAIPEI ROOFTOPS <span>城市漫遊 · 2026</span></div></div>
+  <div id="overlay" class="overlay"><div class="start-card"><div class="eyebrow"><span></span> TAIPEI CITY EXPERIENCE</div><h1>城市，是你的<br><em>遊樂場。</em></h1><p>從信義出發，探索台北街頭。<br>新街區需要連網載入。</p><button id="start">進入台北 <span>↗</span></button><div class="start-foot desktop-instructions">WASD 移動 <b>·</b> 滑鼠視角 <b>·</b> 空白鍵跳躍 <b>·</b> F 搶車</div><div class="start-foot touch-instructions">左側搖桿移動及駕駛 <b>·</b> 拖曳畫面旋轉視角 <b>·</b> 按鈕跳躍、搶車</div></div><div class="overlay-bottom">TAIPEI ROOFTOPS <span>城市漫遊 · 2026</span></div></div>
   <section id="world-map" class="world-map" role="dialog" aria-modal="true" aria-labelledby="world-map-title" hidden>
     <div class="world-map-card">
       <header><div><div class="eyebrow">TAIPEI CITY / LOADED AREA</div><h2 id="world-map-title">台北街區地圖</h2></div><button id="close-map" type="button" aria-label="關閉地圖">關閉 <kbd>M / ESC</kbd></button></header>
