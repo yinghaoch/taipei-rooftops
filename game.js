@@ -201,16 +201,26 @@
       for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * u, uv.getY(i) * v);
       uv.needsUpdate = true;
     }
-    function mapBuildingUVs(geometry) {
+    function mapBuildingUVs(geometry, height) {
       const positions = geometry.getAttribute('position'), normals = geometry.getAttribute('normal');
       const uv = new Float32Array(positions.count * 2);
-      for (let i = 0; i < positions.count; i++) {
-        const nx = normals.getX(i), ny = normals.getY(i), nz = normals.getZ(i);
-        if (Math.abs(ny) > 0.9) {
-          uv[i * 2] = 0.02; uv[i * 2 + 1] = 0.02;
-        } else {
-          uv[i * 2] = (positions.getX(i) * nz - positions.getZ(i) * nx) / 16;
-          uv[i * 2 + 1] = positions.getY(i) / 12;
+      const rows = Math.max(1, Math.round(height / 3.4));
+      for (let i = 0; i < positions.count; i += 3) {
+        if (Math.abs(normals.getY(i)) > 0.9) {
+          for (let j = 0; j < 3; j++) { uv[(i + j) * 2] = 0.02; uv[(i + j) * 2 + 1] = 0.02; }
+          continue;
+        }
+        const points = [0, 1, 2].map(j => ({ x: positions.getX(i + j), z: positions.getZ(i + j) }));
+        const first = points[0];
+        const other = points.find(p => Math.hypot(p.x - first.x, p.z - first.z) > 0.001);
+        if (!other) continue;
+        const start = first.x < other.x || (first.x === other.x && first.z < other.z) ? first : other;
+        const end = start === first ? other : first;
+        const dx = end.x - start.x, dz = end.z - start.z, length = Math.hypot(dx, dz);
+        const columns = Math.max(1, Math.round(length / 3.4));
+        for (let j = 0; j < 3; j++) {
+          uv[(i + j) * 2] = ((points[j].x - start.x) * dx + (points[j].z - start.z) * dz) / (length * length) * columns / 4;
+          uv[(i + j) * 2 + 1] = positions.getY(i + j) / height * rows / 4;
         }
       }
       geometry.setAttribute('uv', new T.BufferAttribute(uv, 2));
@@ -239,13 +249,14 @@
       if (feature.building && pts.length >= 4) {
         const heightTag = parseFloat(feature.height);
         const levels = parseFloat(feature.levels);
-        const height = feature.name === '台北101' ? 18 : Math.max(8, Math.min(115, Number.isFinite(heightTag) ? heightTag : Number.isFinite(levels) ? levels * 3.2 : 18));
+        const landmarkPodium = feature.name === '台北101' || feature.name === '南山廣場';
+        const height = landmarkPodium ? (feature.name === '台北101' ? 18 : 25) : Math.max(8, Math.min(300, Number.isFinite(heightTag) ? heightTag : Number.isFinite(levels) ? levels * 3.2 : 18));
         const shape = new T.Shape();
         pts.forEach((p, i) => i ? shape.lineTo(p.x, -p.z) : shape.moveTo(p.x, -p.z));
         shape.closePath();
         const geometry = new T.ExtrudeGeometry(shape, { depth: height, bevelEnabled: false });
         geometry.rotateX(-Math.PI / 2);
-        mapBuildingUVs(geometry);
+        mapBuildingUVs(geometry, height);
         const mesh = new T.Mesh(geometry, buildingMaterials[buildings.length % buildingMaterials.length]);
         group.add(mesh);
         const edges = new T.LineSegments(new T.EdgesGeometry(geometry, 35), edgeMaterial);
@@ -406,6 +417,25 @@
       buildings.push({ pts, height: 386, name: '台北101主塔', bounds: { minX: taipei101.x - r, maxX: taipei101.x + r, minZ: taipei101.z - r, maxZ: taipei101.z + r }, mesh: core });
     }
     addTaipei101();
+    const nanshan = project([121.5669, 25.0344]);
+    function addNanshan() {
+      const geometry = new T.CylinderGeometry(18, 27, 247, 6);
+      scaleUVs(geometry, 12, 12);
+      const glass = new T.MeshPhongMaterial({ color: 0xb2c9ca, map: glassFacadeTexture, specular: 0x728e96, shininess: 55 });
+      const roof = new T.MeshLambertMaterial({ color: 0x98adae });
+      const tower = new T.Mesh(geometry, [glass, roof, roof]);
+      tower.position.set(nanshan.x, 148.5, nanshan.z);
+      tower.rotation.y = Math.PI / 6;
+      scene.add(tower);
+      const r = 27;
+      const pts = [
+        { x: nanshan.x - r, z: nanshan.z - r }, { x: nanshan.x + r, z: nanshan.z - r },
+        { x: nanshan.x + r, z: nanshan.z + r }, { x: nanshan.x - r, z: nanshan.z + r },
+        { x: nanshan.x - r, z: nanshan.z - r }
+      ];
+      buildings.push({ pts, height: 272, name: '台北南山廣場主塔', bounds: { minX: nanshan.x - r, maxX: nanshan.x + r, minZ: nanshan.z - r, maxZ: nanshan.z + r }, mesh: tower });
+    }
+    addNanshan();
 
     function polygonContains(x, z, pts) {
       let inside = false;
@@ -503,7 +533,13 @@
         streetSigns.add(sign);
       }
     }
-    paths.sort((a, b) => Math.hypot(a.a.x, a.a.z) - Math.hypot(b.a.x, b.a.z));
+    const spawn = project([121.5629648, 25.0362577]);
+    function nearestPathPoint(path, point) {
+      const dx = path.b.x - path.a.x, dz = path.b.z - path.a.z;
+      const t = Math.max(0, Math.min(0.999, ((point.x - path.a.x) * dx + (point.z - path.a.z) * dz) / (path.length * path.length)));
+      return { t, distance: Math.hypot(path.a.x + dx * t - point.x, path.a.z + dz * t - point.z) };
+    }
+    paths.sort((a, b) => nearestPathPoint(a, spawn).distance - nearestPathPoint(b, spawn).distance);
     const trafficPaths = [];
     for (const path of paths) {
       const dx = (path.b.x - path.a.x) / path.length, dz = (path.b.z - path.a.z) / path.length;
@@ -526,7 +562,6 @@
       }
     }
     if (!trafficPaths.length) throw new Error('無法建立安全的車輛路線。');
-    const spawn = project([121.5629648, 25.0362577]);
     const player = { x: spawn.x, y: 0, z: spawn.z, vy: 0, vx: 0, vz: 0, grounded: true, wall: null, vehicle: null };
     rebuildStreetLabels(player.x, player.z);
     const avatar = new T.Group();
@@ -570,7 +605,7 @@
     scene.add(avatar);
     const avatarShadow = addGroundShadow(scene, 2.4, 1.8, shadowMaterial.clone());
 
-    const vehicles = [];
+    const vehicles = [], pedestrians = [];
     const carModels = [
       { name: 'Toyota Corolla', type: 'sedan', color: 0xe5ddd1, width: 1.95, length: 4.3, body: 0.62, cabin: 0.65, roof: 2.15 },
       { name: 'Porsche 911', type: 'sports', color: 0xd86f4f, width: 2.05, length: 4.1, body: 0.48, cabin: 0.42, roof: 1.65 },
@@ -593,25 +628,71 @@
         carLabels.set(name, new T.SpriteMaterial({ map: texture, transparent: true, depthTest: false }));
       }
       const sprite = new T.Sprite(carLabels.get(name));
-      sprite.scale.set(4.2, 1.05, 1);
+      sprite.scale.set(3.2, 0.8, 1);
       return sprite;
     }
     const tireGeometry = new T.CylinderGeometry(0.36, 0.36, 0.25, 16);
     const hubGeometry = new T.CylinderGeometry(0.21, 0.21, 0.27, 16);
+    const hubTexture = canvasTexture(128, 128, c => {
+      c.fillStyle = '#303d3e'; c.fillRect(0, 0, 128, 128);
+      c.fillStyle = '#a8b3b0'; c.beginPath(); c.arc(64, 64, 59, 0, Math.PI * 2); c.fill();
+      c.fillStyle = '#465456'; c.beginPath(); c.arc(64, 64, 48, 0, Math.PI * 2); c.fill();
+      c.strokeStyle = '#c6cfcb'; c.lineWidth = 9;
+      for (let i = 0; i < 5; i++) {
+        const angle = i * Math.PI * 2 / 5;
+        c.beginPath(); c.moveTo(64, 64); c.lineTo(64 + Math.cos(angle) * 47, 64 + Math.sin(angle) * 47); c.stroke();
+      }
+      c.fillStyle = '#d1d9d4'; c.beginPath(); c.arc(64, 64, 10, 0, Math.PI * 2); c.fill();
+    });
+    const hubMaterial = new T.MeshLambertMaterial({ map: hubTexture });
+    const carDetailMaterial = new T.MeshPhongMaterial({ vertexColors: true, specular: 0x555d5b, shininess: 35 });
+    function addCarDetails(parent, parts) {
+      const positions = [], normals = [], colors = [];
+      for (const part of parts) {
+        const geometry = geometryBox.toNonIndexed();
+        geometry.scale(part.w, part.h, part.d);
+        geometry.translate(part.x, part.y, part.z);
+        positions.push(...geometry.getAttribute('position').array);
+        normals.push(...geometry.getAttribute('normal').array);
+        const color = new T.Color(part.color);
+        for (let i = 0; i < geometry.getAttribute('position').count; i++) colors.push(color.r, color.g, color.b);
+        geometry.dispose();
+      }
+      const geometry = new T.BufferGeometry();
+      geometry.setAttribute('position', new T.Float32BufferAttribute(positions, 3));
+      geometry.setAttribute('normal', new T.Float32BufferAttribute(normals, 3));
+      geometry.setAttribute('color', new T.Float32BufferAttribute(colors, 3));
+      const mesh = new T.Mesh(geometry, carDetailMaterial);
+      mesh.userData.ownedGeometry = true;
+      parent.add(mesh);
+    }
     function profileMesh(parent, points, width, material) {
       const shape = new T.Shape();
       points.forEach(([x, y], i) => i ? shape.lineTo(x, y) : shape.moveTo(x, y));
       shape.closePath();
-      const geometry = new T.ExtrudeGeometry(shape, { depth: width, bevelEnabled: false });
+      const bevel = Math.min(0.06, width / 4);
+      const geometry = new T.ExtrudeGeometry(shape, { depth: width - bevel * 2, bevelEnabled: true, bevelSize: bevel, bevelThickness: bevel, bevelSegments: 2 });
       geometry.rotateY(Math.PI / 2);
-      geometry.translate(-width / 2, 0, 0);
+      geometry.translate(-width / 2 + bevel, 0, 0);
       const mesh = new T.Mesh(geometry, material);
       mesh.userData.ownedGeometry = true;
       parent.add(mesh);
       return mesh;
     }
-    function makeCar(path, index) {
+    function makeCar(path, index, preferred = (index * 0.23) % 1) {
       const model = carModels[index % carModels.length];
+      const dir = index % 2 ? -1 : 1;
+      const heading = Math.atan2(-(path.b.x - path.a.x) * dir, -(path.b.z - path.a.z) * dir);
+      let progress = null;
+      for (let sample = 0; sample < 10; sample++) {
+        const candidate = (preferred + sample / 10) % 1;
+        const x = path.a.x + (path.b.x - path.a.x) * candidate, z = path.a.z + (path.b.z - path.a.z) * candidate;
+        if (Math.hypot(x - player.x, z - player.z) < 4 || !clearAt(x, z, 2.45)) continue;
+        if (vehicles.some(other => carsOverlap({ model }, x, z, heading, other))) continue;
+        if (pedestrians.some(person => carCircleOverlap({ model }, x, z, heading, person.group.position.x, person.group.position.z, 0.5))) continue;
+        progress = candidate; break;
+      }
+      if (progress === null) return null;
       const group = new T.Group();
       addGroundShadow(group, model.width * 1.8, model.length * 1.45);
       const bodyY = 0.35 + model.body / 2;
@@ -619,12 +700,14 @@
       const top = 0.35 + model.body;
       profileMesh(group, [
         [-model.length / 2, 0.35], [model.length / 2, 0.35],
-        [model.length / 2, bodyY + 0.04], [model.length * 0.35, top],
-        [-model.length * 0.37, top], [-model.length / 2, bodyY + 0.08]
+        [model.length / 2, bodyY], [model.length * 0.43, top - 0.08],
+        [model.length * 0.3, top], [-model.length * 0.35, top - 0.015],
+        [-model.length * 0.46, top - 0.1], [-model.length / 2, bodyY + 0.02]
       ], model.width, new T.MeshPhongMaterial({ color: model.color, specular: 0x7d8988, shininess: 60 }));
       profileMesh(group, [
-        [-model.roof * 0.65, top], [model.roof * 0.65, top],
-        [model.roof * 0.36, top + model.cabin], [-model.roof * 0.36, top + model.cabin]
+        [-model.roof * 0.76, top], [model.roof * 0.68, top],
+        [model.roof * (model.type === 'hatchback' || model.type === 'suv' ? 0.42 : 0.3), top + model.cabin],
+        [-model.roof * 0.32, top + model.cabin]
       ], model.width * 0.84, new T.MeshPhongMaterial({ color: 0x547b81, specular: 0xa2c4cd, shininess: 80, transparent: true, opacity: 0.7 }));
       const driver = box(group, 0.32, 0.32, 0.32, -0.38, cabinY, -0.35, 0xd3a486);
       const dogDriver = new T.Group();
@@ -645,7 +728,7 @@
         wheel.position.set(x, 0.36, z);
         const tire = new T.Mesh(tireGeometry, new T.MeshLambertMaterial({ color: 0x202827 }));
         tire.rotation.z = Math.PI / 2; wheel.add(tire);
-        const hub = new T.Mesh(hubGeometry, new T.MeshLambertMaterial({ color: 0xaeb8b3 }));
+        const hub = new T.Mesh(hubGeometry, hubMaterial);
         hub.rotation.z = Math.PI / 2; wheel.add(hub);
         group.add(wheel); wheels.push(wheel);
       }
@@ -655,6 +738,17 @@
       }
       box(group, model.width * 0.63, 0.15, 0.06, 0, bodyY - 0.08, -model.length / 2 - 0.035, 0x273b38);
       box(group, 0.48, 0.16, 0.04, 0, 0.45, model.length / 2 + 0.05, 0xebe8d7);
+      const details = [];
+      const addDetail = (w, h, d, x, y, z, color) => details.push({ w, h, d, x, y, z, color });
+      for (let slat = 0; slat < 3; slat++) addDetail(model.width * 0.54, 0.018, 0.02, 0, bodyY - 0.13 + slat * 0.05, -model.length / 2 - 0.07, 0x9ca9a5);
+      for (const side of [-1, 1]) {
+        addDetail(0.025, 0.035, model.length * 0.28, side * model.width * 0.27, top + 0.015, -model.length * 0.33, 0xb9c2bd);
+        addDetail(0.035, 0.035, model.length * 0.65, side * (model.width / 2 + 0.045), 0.4, 0, 0x394b48);
+        addDetail(0.035, model.cabin * 0.75, 0.06, side * model.width * 0.425, top + model.cabin * 0.4, 0.08, 0x3c5353);
+        addDetail(0.12, 0.06, 0.035, side * model.width * 0.38, bodyY + 0.05, -model.length / 2 - 0.08, 0xf1c47d);
+      }
+      addDetail(0.52, 0.14, 0.025, 0, 0.47, -model.length / 2 - 0.075, 0xe7e6d9);
+      addCarDetails(group, details);
       const doors = {};
       for (const side of [-1, 1]) {
         const door = new T.Group();
@@ -672,30 +766,121 @@
       label.position.y = 0.35 + model.body + model.cabin + 1.0;
       group.add(label);
       scene.add(group);
-      const car = { group, driver, dogDriver, label, model, doors, wheels, path, progress: (index * 0.23) % 1, dir: index % 2 ? -1 : 1, speed: 5 + (index % 4), heading: 0, occupied: false, parked: false };
+      const car = { group, driver, dogDriver, label, model, doors, wheels, path, progress, dir, speed: 5 + (index % 4), heading: 0, occupied: false, parked: false };
       setInitialActorPosition(car, true);
       vehicles.push(car);
       return car;
     }
-    for (let i = 0; i < Math.min(trafficPaths.length, 18); i++) makeCar(trafficPaths[i], i);
-    const pedestrians = [];
-    function makePedestrian(path, i) {
+    const nearbyTraffic = trafficPaths.map(path => ({ path, ...nearestPathPoint(path, spawn) })).sort((a, b) => a.distance - b.distance);
+    for (const candidate of nearbyTraffic) {
+      if (vehicles.length >= 18) break;
+      makeCar(candidate.path, vehicles.length, candidate.t);
+    }
+    const pedestrianCapacity = 180;
+    const freePedestrianSlots = Array.from({ length: pedestrianCapacity }, (_, i) => pedestrianCapacity - i - 1);
+    function pedestrianMesh(geometry, material, multiplier = 1) {
+      const mesh = new T.InstancedMesh(geometry, material, pedestrianCapacity * multiplier);
+      mesh.count = 0;
+      mesh.frustumCulled = false;
+      mesh.instanceMatrix.setUsage(T.DynamicDrawUsage);
+      scene.add(mesh);
+      return mesh;
+    }
+    const personMaterial = new T.MeshLambertMaterial({ color: 0xffffff });
+    const personSphere = new T.SphereGeometry(1, 10, 8);
+    const personParts = {
+      torso: pedestrianMesh(geometryBox, personMaterial),
+      head: pedestrianMesh(personSphere, personMaterial),
+      hair: pedestrianMesh(personSphere, personMaterial),
+      hairBack: pedestrianMesh(geometryBox, personMaterial),
+      arms: pedestrianMesh(geometryBox, personMaterial, 2),
+      hands: pedestrianMesh(personSphere, personMaterial, 2),
+      legs: pedestrianMesh(geometryBox, personMaterial, 2),
+      shoes: pedestrianMesh(geometryBox, personMaterial, 2),
+      shadow: pedestrianMesh(shadowGeometry, shadowMaterial)
+    };
+    const personPartMultipliers = { torso: 1, head: 1, hair: 1, hairBack: 1, arms: 2, hands: 2, legs: 2, shoes: 2, shadow: 1 };
+    const personPartObject = new T.Object3D(), personPartMatrix = new T.Matrix4(), hiddenPersonMatrix = new T.Matrix4().makeScale(0, 0, 0);
+    function setPersonColor(mesh, index, color) {
+      mesh.setColorAt(index, new T.Color(color));
+      mesh.instanceColor.needsUpdate = true;
+    }
+    function updatePersonPart(mesh, index, parent, x, y, z, sx, sy, sz, rx = 0) {
+      personPartObject.position.set(x, y, z);
+      personPartObject.rotation.set(rx, 0, 0);
+      personPartObject.scale.set(sx, sy, sz);
+      personPartObject.updateMatrix();
+      personPartMatrix.multiplyMatrices(parent, personPartObject.matrix);
+      mesh.setMatrixAt(index, personPartMatrix);
+    }
+    function hidePersonParts(slot) {
+      for (const [name, mesh] of Object.entries(personParts)) {
+        const multiplier = personPartMultipliers[name];
+        for (let i = 0; i < multiplier; i++) mesh.setMatrixAt(slot * multiplier + i, hiddenPersonMatrix);
+      }
+    }
+    function renderPedestrians() {
+      for (const person of pedestrians) {
+        const group = person.group, slot = person.slot;
+        if (Math.hypot(group.position.x - player.x, group.position.z - player.z) > 180) {
+          if (person.visible !== false) { hidePersonParts(slot); person.visible = false; }
+          continue;
+        }
+        person.visible = true;
+        group.updateMatrix();
+        const matrix = group.matrix, step = person.moving ? Math.sin(person.walkTime * 8) * 0.45 : 0;
+        const width = person.slim ? 0.4 : 0.46;
+        updatePersonPart(personParts.torso, slot, matrix, 0, 1.24, 0, width, 0.61, 0.24);
+        updatePersonPart(personParts.head, slot, matrix, 0, 1.72, 0, 0.135, 0.17, 0.13);
+        updatePersonPart(personParts.hair, slot, matrix, 0, 1.83, 0.015, 0.145, 0.095, 0.14);
+        updatePersonPart(personParts.hairBack, slot, matrix, 0, 1.55, 0.095, person.longHair ? 0.27 : 0, 0.35, 0.11);
+        for (let side = 0; side < 2; side++) {
+          const sign = side ? 1 : -1, index = slot * 2 + side;
+          const armAngle = sign * step, legAngle = -sign * step;
+          const armX = sign * (width / 2 + 0.07);
+          updatePersonPart(personParts.arms, index, matrix, armX, 1.49 - 0.21 * Math.cos(armAngle), -0.21 * Math.sin(armAngle), 0.12, 0.42, 0.15, armAngle);
+          updatePersonPart(personParts.hands, index, matrix, armX, 1.49 - 0.46 * Math.cos(armAngle), -0.46 * Math.sin(armAngle), 0.065, 0.075, 0.06);
+          updatePersonPart(personParts.legs, index, matrix, sign * 0.11, 0.94 - 0.42 * Math.cos(legAngle), -0.42 * Math.sin(legAngle), 0.17, 0.84, 0.2, legAngle);
+          updatePersonPart(personParts.shoes, index, matrix, sign * 0.11, 0.94 - 0.85 * Math.cos(legAngle), -0.85 * Math.sin(legAngle) - 0.05, 0.18, 0.1, 0.28, legAngle);
+        }
+        updatePersonPart(personParts.shadow, slot, matrix, 0, 0.045, 0, 1.15, 1.15, 1, -Math.PI / 2);
+      }
+      for (const mesh of Object.values(personParts)) mesh.instanceMatrix.needsUpdate = true;
+    }
+    function removePedestrian(person) {
+      hidePersonParts(person.slot);
+      for (const mesh of Object.values(personParts)) mesh.instanceMatrix.needsUpdate = true;
+      freePedestrianSlots.push(person.slot);
+      removeItem(pedestrians, person);
+    }
+    function makePedestrian(path, i, preferred = (i * 0.37) % 1) {
+      if (!freePedestrianSlots.length) return null;
       const dx = (path.b.x - path.a.x) / path.length, dz = (path.b.z - path.a.z) / path.length;
       let progress = null;
       for (let sample = 0; sample < 10; sample++) {
-        const candidate = (i * 0.37 + sample / 10) % 1;
+        const candidate = (preferred + sample / 10) % 1;
         const x = path.a.x + (path.b.x - path.a.x) * candidate - dz * path.offset;
         const z = path.a.z + (path.b.z - path.a.z) * candidate + dx * path.offset;
-        if (clearAt(x, z, 0.4)) { progress = candidate; break; }
+        if (!clearAt(x, z, 0.4) || Math.hypot(x - player.x, z - player.z) < 1.5) continue;
+        if (pedestrians.some(person => Math.hypot(x - person.group.position.x, z - person.group.position.z) < 1.2)) continue;
+        if (vehicles.some(car => carCircleOverlap(car, car.group.position.x, car.group.position.z, car.heading, x, z, 0.5))) continue;
+        progress = candidate; break;
       }
       if (progress === null) return null;
       const group = new T.Group();
-      addGroundShadow(group, 1.2, 1.2);
-      box(group, 0.45, 0.75, 0.3, 0, 1.1, 0, [0x536e68, 0xc88871, 0xf0d4aa, 0x627f93][i % 4]);
-      box(group, 0.4, 0.43, 0.4, 0, 1.7, 0, 0xc39277);
-      box(group, 0.38, 0.72, 0.28, 0, 0.37, 0, 0x35433e);
-      scene.add(group);
-      const person = { group, path, progress, dir: i % 2 ? 1 : -1, speed: 1 + (i % 3) * 0.25 };
+      group.scale.y = [0.92, 0.96, 1, 1.04][i % 4];
+      const slot = freePedestrianSlots.pop();
+      const skin = [0xd6ac91, 0xc18d71, 0xe2bca2, 0xa9775e][i % 4];
+      const hair = [0x272527, 0x3d302b, 0x292c2d, 0x584638][i % 4];
+      const shirt = [0x718984, 0xb98076, 0xd4cabc, 0x637b91, 0x414d57, 0xa68f77, 0x8a9e90, 0xd1d2c8][i % 8];
+      const pants = [0x39464d, 0x5b625e, 0x303b48, 0x7a7068, 0x465b68][i % 5];
+      for (const [name, mesh] of Object.entries(personParts)) {
+        const multiplier = personPartMultipliers[name];
+        mesh.count = Math.max(mesh.count, (slot + 1) * multiplier);
+        const color = name === 'head' || name === 'hands' ? skin : name === 'hair' || name === 'hairBack' ? hair : name === 'torso' || name === 'arms' ? shirt : name === 'legs' ? pants : 0x313539;
+        if (name !== 'shadow') for (let side = 0; side < multiplier; side++) setPersonColor(mesh, slot * multiplier + side, color);
+      }
+      const person = { group, path, progress, slot, slim: i % 3 === 0, longHair: i % 4 < 2, walkTime: i * 0.7, moving: false, dir: i % 2 ? 1 : -1, speed: 1 + (i % 3) * 0.25 };
       setInitialActorPosition(person, false);
       pedestrians.push(person);
       return person;
@@ -707,7 +892,11 @@
       actor.heading = Math.atan2(-dx * actor.dir, -dz * actor.dir);
       actor.group.rotation.y = actor.heading;
     }
-    for (let i = 0; i < Math.min(pedestrianPaths.length, 30); i++) makePedestrian(pedestrianPaths[i], i);
+    const nearbyWalks = pedestrianPaths.map(path => ({ path, ...nearestPathPoint(path, spawn) })).sort((a, b) => a.distance - b.distance);
+    for (const candidate of nearbyWalks) {
+      if (pedestrians.length >= 60) break;
+      makePedestrian(candidate.path, pedestrians.length, candidate.t);
+    }
     function distanceSquared(ax, az, bx, bz) {
       return (ax - bx) ** 2 + (az - bz) ** 2;
     }
@@ -798,15 +987,13 @@
         if (car.occupied) continue;
         scene.remove(car.group);
         car.group.traverse(object => {
-          if (object.isMesh && object.material !== shadowMaterial) object.material.dispose();
+          if (object.isMesh && ![shadowMaterial, hubMaterial, carDetailMaterial].includes(object.material)) object.material.dispose();
           if (object.userData.ownedGeometry) object.geometry.dispose();
         });
         removeItem(vehicles, car);
       }
       for (const person of tile.people) {
-        scene.remove(person.group);
-        person.group.traverse(object => { if (object.isMesh && object.material !== shadowMaterial) object.material.dispose(); });
-        removeItem(pedestrians, person);
+        removePedestrian(person);
       }
       for (const id of tile.features) {
         const record = featureRegistry.get(id);
@@ -954,6 +1141,7 @@
               const length = Math.hypot(previous.x - start.x, previous.z - start.z);
               if (length >= 15) {
                 const car = makeCar({ a: start, b: previous, length }, vehicles.length);
+                if (!car) { start = null; previous = null; continue; }
                 car.tileKey = tile.key; tile.cars.push(car); carCount++;
                 updateActor(car, 0, true);
                 break;
@@ -963,7 +1151,7 @@
           }
         }
         for (const path of record.pedestrianPaths) {
-          if (personCount >= 8) break;
+          if (personCount >= 12) break;
           const x = (path.a.x + path.b.x) / 2, z = (path.a.z + path.b.z) / 2;
           const area = tileAt(x, z);
           if (area.ix !== tile.ix || area.iz !== tile.iz || !clearAt(x, z, 1)) continue;
@@ -1326,6 +1514,7 @@
       }
       if (blocked) {
         actor.dir *= -1;
+        if (!isCar) actor.moving = false;
         return;
       }
       actor.progress = next;
@@ -1333,6 +1522,7 @@
       actor.heading = heading;
       actor.group.rotation.y = actor.heading;
       if (isCar) for (const wheel of actor.wheels) wheel.rotation.x -= actor.speed * dt / 0.36;
+      else { actor.moving = dt > 0; actor.walkTime += dt * actor.speed; }
     }
     function updatePlayer(dt) {
       if (player.vehicle) {
@@ -1423,11 +1613,12 @@
         if (!nearBuilding(player.x, player.z, b, center / scale)) continue;
         c.beginPath(); b.pts.forEach((p, i) => i ? c.lineTo(px(p.x), pz(p.z)) : c.moveTo(px(p.x), pz(p.z))); c.closePath(); c.fill();
       }
-      const landmarkX = px(taipei101.x), landmarkZ = pz(taipei101.z);
-      if (landmarkX >= 0 && landmarkX <= 190 && landmarkZ >= 0 && landmarkZ <= 190) {
-        c.fillStyle = '#ffcb85'; c.beginPath(); c.arc(landmarkX, landmarkZ, 3, 0, Math.PI * 2); c.fill();
+      for (const landmark of [{ point: taipei101, name: '101' }, { point: nanshan, name: '南山' }]) {
+        const x = px(landmark.point.x), z = pz(landmark.point.z);
+        if (x < 0 || x > 190 || z < 0 || z > 190) continue;
+        c.fillStyle = '#ffcb85'; c.beginPath(); c.arc(x, z, 3, 0, Math.PI * 2); c.fill();
         c.font = 'bold 9px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'bottom';
-        c.fillText('101', landmarkX, landmarkZ - 4);
+        c.fillText(landmark.name, x, z - 4);
       }
       c.fillStyle = '#e9ff79'; c.beginPath(); c.arc(center, center, 4, 0, Math.PI * 2); c.fill();
     }
@@ -1475,12 +1666,13 @@
         c.fillStyle = '#f2f4dc'; c.fillText(street.name, 0, 0); c.restore();
         placed.push({ x, z });
       }
-      const landmarkX = px(taipei101.x), landmarkZ = pz(taipei101.z);
-      if (landmarkX >= 0 && landmarkX <= size && landmarkZ >= 0 && landmarkZ <= size) {
-        c.fillStyle = '#ffcb85'; c.beginPath(); c.arc(landmarkX, landmarkZ, 7, 0, Math.PI * 2); c.fill();
+      for (const landmark of [{ point: taipei101, name: '台北101' }, { point: nanshan, name: '台北南山廣場' }]) {
+        const x = px(landmark.point.x), z = pz(landmark.point.z);
+        if (x < 0 || x > size || z < 0 || z > size) continue;
+        c.fillStyle = '#ffcb85'; c.beginPath(); c.arc(x, z, 7, 0, Math.PI * 2); c.fill();
         c.font = 'bold 18px "Microsoft JhengHei", sans-serif'; c.textAlign = 'center'; c.textBaseline = 'bottom';
-        c.lineWidth = 4; c.strokeStyle = '#294c46'; c.strokeText('台北101', landmarkX, landmarkZ - 10);
-        c.fillText('台北101', landmarkX, landmarkZ - 10);
+        c.lineWidth = 4; c.strokeStyle = '#294c46'; c.strokeText(landmark.name, x, z - 10);
+        c.fillText(landmark.name, x, z - 10);
       }
       c.fillStyle = '#efb177';
       for (const car of vehicles) {
@@ -1512,6 +1704,7 @@
         }
         avatar.position.set(player.x, player.y, player.z);
       }
+      renderPedestrians();
       for (const car of vehicles) car.label.visible = !car.occupied && Math.hypot(car.group.position.x - player.x, car.group.position.z - player.z) < 28;
       let shadowFloor = 0;
       if (avatar.visible && player.y > 0.05) {
